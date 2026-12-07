@@ -187,6 +187,7 @@ Notes:
 - `live_state`: `none`, `live`, `upcoming`, `ended`. `live` and `upcoming` are skipped in classification.
 - `status`: `active` or `gone`.
 - `has_paid_promotion`: from `paidProductPlacementDetails.hasPaidProductPlacement`. This is the creator's own "includes paid promotion" declaration. Creators who don't tick it are not flagged (iteration 2 catches some of those from the description).
+- `description`: stored **zlib-compressed** (read it with `db.unpack_text()`), and rewritten only when `description_hash` changes. `description_storage` in `settings.yaml` chooses `all` (every video's full text, the default) or `promoted` (full text only for paid-promotion videos; every video still keeps `first_link` and `description_hash`).
 - `first_link`: the first `http(s)://` URL in the description, as written (no redirects followed in iteration 1). `first_link_domain`: its host, lower-case, without `www.`.
 - `VIDEO_SNAPSHOTS`, `VIDEO_SCORES` and `VIDEO_TAGS` are purged beyond 28 days. `CHANNEL_SNAPSHOTS` too.
 - `VIDEOS` rows are refreshed (title, thumbnail) whenever metadata changes, so they're never stale.
