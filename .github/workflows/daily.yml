@@ -54,10 +54,13 @@ jobs:
       - name: Fetch
         env:
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
-        run: python scripts/fetch.py --meta site/data/meta.json
+        run: python scripts/fetch.py
 
       - name: Classify
         run: python scripts/classify.py
+
+      - name: Build site data
+        run: python scripts/build_site_data.py
 
       # Saved even if a later step fails, so a run's progress is never lost.
       - name: Save database

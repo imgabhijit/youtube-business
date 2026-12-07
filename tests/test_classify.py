@@ -205,8 +205,10 @@ class ClassifyTests(unittest.TestCase):
         b.video("new3d", "C1", 72 + 6, per_day(5000), days_tracked=1)   # no 24 h-ago snapshot
         b.video("old", "C1", 24 * 400, per_day(5000), days_tracked=3)   # no 7-day-ago snapshot
         self.run_classify()
-        self.assertIsNone(score(self.conn, "new3d"))
-        self.assertIsNone(score(self.conn, "old"))
+        # A row exists (for the site) but with no outlier score yet.
+        self.assertEqual(tuple(score(self.conn, "new3d")), (None, None))
+        self.assertEqual(tuple(score(self.conn, "old")), (None, None))
+        self.assertEqual(len(tags(self.conn)), 0)
 
     def test_stale_snapshot_not_classified(self):
         b = self.b

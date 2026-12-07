@@ -219,15 +219,14 @@ def classify(conn: sqlite3.Connection, settings: dict, now: datetime | None = No
 
     results: dict[str, Result] = {}
 
-    for v in fresh:
+    def evaluate(v: Video, res: Result) -> None:
+        """Apply the age bucket's rule. Leaves res.outlier None when no norm exists yet."""
         niche, subs = channels.get(v.channel, (None, None))
         peers = by_cf[(v.channel, v.format)]
-        res = Result(vph=(v.views / max(v.age_h, 1.0)) if v.age_h < 24
-                     else (v.g1 / 24 if v.g1 is not None else None))
 
         if v.age_days <= tr["max_age_days"]:                       # NEW: trending
             if v.id not in current_tr:
-                continue
+                return
             b, m, floor_gain = current_tr[v.id]
             norms = []
             for p in peers:
@@ -250,14 +249,14 @@ def classify(conn: sqlite3.Connection, settings: dict, now: datetime | None = No
                 nm = niche_median(tr_pool, niche, v.format, b, tr["norm_min"])
                 x = per_1k(m, subs)
                 if nm is None or x is None:
-                    continue
+                    return
                 ratio, basis, need = x / max(nm, MIN_NORM_PER_1K), "subs_fallback", fb_ratio
             res.outlier, res.basis = ratio, basis
             if ratio >= need and floor_gain >= tr["min_gain_24h"]:
                 res.tags.append(("trending", ratio, int(floor_gain)))
 
         elif v.g7 is None:                                         # no 7-day data yet
-            continue
+            return
 
         elif in_age(v, ri["age_days"][0], ri["age_days"][1]):      # RECENT: rising
             others = [p.g7 for p in peers if p.id != v.id and p.g7 is not None
@@ -271,7 +270,7 @@ def classify(conn: sqlite3.Connection, settings: dict, now: datetime | None = No
                 nm = niche_median(ri_pool, niche, v.format, None, ri["norm_min"])
                 x = per_1k(v.g7, subs)
                 if nm is None or x is None:
-                    continue
+                    return
                 ratio, basis, need = x / max(nm, MIN_NORM_PER_1K), "subs_fallback", fb_ratio
             res.outlier, res.basis = ratio, basis
             if ratio >= need and v.g7 >= ri["min_gain_7d"]:
@@ -286,14 +285,19 @@ def classify(conn: sqlite3.Connection, settings: dict, now: datetime | None = No
                 old = [p.g7 for p in peers if p.id != v.id and p.g7 is not None
                        and p.age_days >= ev["min_age_days"]]
                 if len(old) < ev["old_catalogue_min"]:
-                    continue
+                    return
                 norm, basis = ev["old_catalogue_multiplier"] * median(old), "old_catalogue"
             ratio = v.g7 / max(norm, MIN_NORM_VIEWS)
             res.outlier, res.basis = ratio, basis
             if ratio >= ev["ratio_min"] and v.g7 >= ev["min_gain_7d"]:
                 res.tags.append(("evergreen", ratio, int(v.g7)))
-        else:
-            continue
+
+    # Every fresh video gets a row (gains and VPH for the site); outlier stays
+    # NULL when it cannot be judged yet, and the site shows "–".
+    for v in fresh:
+        res = Result(vph=(v.views / max(v.age_h, 1.0)) if v.age_h < 24
+                     else (v.g1 / 24 if v.g1 is not None else None))
+        evaluate(v, res)
         results[v.id] = res
 
     # Strong evergreen: evergreen at 3+ of the last 4 weekly checkpoints.
@@ -330,7 +334,7 @@ def classify(conn: sqlite3.Connection, settings: dict, now: datetime | None = No
 
     summary = defaultdict(int)
     for vid, r in results.items():
-        summary["scored"] += 1
+        summary["scored"] += r.outlier is not None
         for tag, _, _ in r.tags:
             summary[f"{tag}:{videos[vid].format}:{r.basis}"] += 1
     summary["fresh"] = len(fresh)

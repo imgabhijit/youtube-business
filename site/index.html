@@ -3,34 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>YouTube Business Radar</title>
-<style>
-  body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; color: #222; }
-  dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }
-  dt { color: #666; }
-  .muted { color: #666; font-size: .9rem; }
-</style>
+<title>Trending · YouTube Business Radar</title>
+<link rel="stylesheet" href="assets/style.css">
 </head>
-<body>
-<h1>YouTube Business Radar</h1>
-<p class="muted">The daily pipeline is running. Trending, rising and evergreen pages arrive in later phases.</p>
-<dl id="meta"><dt>Status</dt><dd>Loading…</dd></dl>
-<script>
-fetch("data/meta.json", { cache: "no-store" })
-  .then(r => r.json())
-  .then(m => {
-    const asOf = new Date(m.data_as_of).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" });
-    const rows = [
-      ["Data as of", asOf + " IST"],
-      ["Channels", m.channels],
-      ["Videos tracked", `${m.videos.toLocaleString("en-IN")} (${m.videos_long.toLocaleString("en-IN")} long, ${m.videos_short.toLocaleString("en-IN")} Shorts)`],
-      ["Days of snapshots", m.snapshot_days + " of 28"],
-      ["Quota used, last run", m.quota_used + (m.quota_stopped ? " (stopped at the guard; continues next run)" : "")],
-    ];
-    document.getElementById("meta").innerHTML =
-      rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
-  })
-  .catch(() => { document.getElementById("meta").innerHTML = "<dt>Status</dt><dd>No data yet.</dd>"; });
-</script>
+<body data-page="trending">
+<div id="app"><p class="loading wrap">Loading…</p></div>
+<noscript><p class="wrap">This site needs JavaScript.</p></noscript>
+<script src="assets/app.js"></script>
 </body>
 </html>
