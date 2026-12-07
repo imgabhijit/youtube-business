@@ -1,0 +1,6 @@
+.env
+*.sqlite
+local/
+site/data/
+_site/
+__pycache__/
