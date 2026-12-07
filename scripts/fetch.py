@@ -1,13 +1,15 @@
 """Fetch step of the daily pipeline (roadmap section 4).
 
-Phase 1 covers: load channels from config/channels.csv, refresh channel stats
-when due, backfill every uploads playlist (resumable), and fetch details plus
-a first snapshot for every video that has none yet. Phase 2 adds daily new
-uploads, the daily snapshot of all videos, drops and purges.
+Steps B-I: sync channels with config/channels.csv (removed channels are
+deleted), refresh channel stats weekly, backfill every uploads playlist
+(resumable), check for new uploads, fetch details plus a first snapshot for new
+videos, snapshot every tracked video daily, drop videos missing 2 days in a
+row, and purge statistics older than 28 days.
 
 Usage:
     python scripts/fetch.py            # run (continues an unfinished backfill)
     python scripts/fetch.py --status   # print database counts, no API calls
+    python scripts/fetch.py --meta site/data/meta.json   # also write a run summary
 """
 
 from __future__ import annotations
@@ -51,9 +53,23 @@ def log(msg: str) -> None:
 # -- channels ---------------------------------------------------------------
 
 def sync_channels(conn: sqlite3.Connection) -> int:
-    """Upsert channels from the CSV. Identity columns only; stats go elsewhere."""
+    """Make the channels table match the CSV.
+
+    Upserts identity columns (stats go elsewhere). A channel no longer in the CSV
+    is deleted with all its videos and snapshots (foreign-key cascade).
+    """
     with CSV_PATH.open(encoding="utf-8", newline="") as f:
         rows = [r for r in csv.DictReader(f) if r.get("channel_id")]
+    if not rows:
+        raise SystemExit(f"{CSV_PATH} has no channels with a channel_id; refusing to "
+                         "delete every channel. Check the file.")
+    keep = {r["channel_id"] for r in rows}
+    removed = [(cid, name) for cid, name in conn.execute("SELECT channel_id, name FROM channels")
+               if cid not in keep]
+    for cid, name in removed:
+        n = conn.execute("SELECT COUNT(*) FROM videos WHERE channel_id=?", (cid,)).fetchone()[0]
+        conn.execute("DELETE FROM channels WHERE channel_id=?", (cid,))
+        log(f"Channel removed from CSV: {name} ({cid}); deleted {n} videos and their data.")
     for r in rows:
         uploads = r.get("uploads_playlist_id") or "UU" + r["channel_id"][2:]
         conn.execute("""
@@ -252,6 +268,121 @@ def apply_description_storage(conn: sqlite3.Connection, settings: dict) -> None:
                 "to shrink the file.")
 
 
+# -- daily: new uploads, snapshot, drop, purge (Phase 2) -----------------------
+
+def check_new_uploads(conn: sqlite3.Connection, yt: YouTube) -> int:
+    """Page 1 (latest 50) of each backfilled channel's uploads playlist: 1 unit per channel.
+
+    New video IDs are inserted with last_seen NULL, so fetch_new_video_details gives
+    them details and a first snapshot in the same run.
+    """
+    channels = conn.execute("""
+        SELECT c.channel_id, c.uploads_playlist_id FROM channels c
+        JOIN backfill_state b USING (channel_id)
+        WHERE c.active=1 AND b.done=1""").fetchall()
+    if not channels:
+        return 0
+    new = 0
+    for (channel_id, _), (items, _) in yt.run_parallel(
+            lambda ch: yt.playlist_page(ch[1]), [tuple(c) for c in channels]):
+        for it in items:
+            cd = it.get("contentDetails", {})
+            if cd.get("videoId"):
+                new += conn.execute("""INSERT OR IGNORE INTO videos
+                                       (video_id, channel_id, published_at) VALUES (?, ?, ?)""",
+                                    (cd["videoId"], channel_id,
+                                     cd.get("videoPublishedAt"))).rowcount
+        conn.commit()
+    log(f"New uploads: checked {len(channels)} channels, {new} new videos found.")
+    return new
+
+
+def snapshot_all(conn: sqlite3.Connection, yt: YouTube, settings: dict) -> None:
+    """Daily snapshot of every tracked video (videos.list, 50 per call).
+
+    Refreshes metadata too (title, thumbnail, description, promotion flag). A
+    video snapshotted less than `snapshot_min_hours` ago is skipped, so a second
+    run on the same day costs nothing and the oldest are done first if a run is
+    cut short. A video not returned is marked gone; after `drop.missing_days`
+    misses in a row it is deleted with all its data.
+    """
+    cutoff = (datetime.now(timezone.utc)
+              - timedelta(hours=settings.get("snapshot_min_hours", 20)))
+    cutoff_s = cutoff.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    ids = [r[0] for r in conn.execute("""
+        SELECT v.video_id FROM videos v JOIN channels c USING (channel_id)
+        WHERE c.active=1 AND v.last_seen IS NOT NULL AND v.last_seen < ?
+        ORDER BY v.last_seen, v.video_id""", (cutoff_s,))]
+    if not ids:
+        log("Daily snapshot: all videos already snapshotted recently.")
+        return
+    log(f"Daily snapshot: {len(ids)} videos in {-(-len(ids) // 50)} calls.")
+    drop_after = settings["drop"]["missing_days"]
+    stored = missing = dropped = calls = 0
+    for batch, items in yt.run_parallel(yt.videos, chunks(ids, 50)):
+        snap_time = utc_now()
+        for it in items:
+            store_video(conn, it, snap_time, settings)
+        for vid in set(batch) - {it["id"] for it in items}:
+            conn.execute("""UPDATE videos SET missing_days=missing_days+1, status='gone'
+                            WHERE video_id=?""", (vid,))
+            missing += 1
+            n = conn.execute("SELECT missing_days FROM videos WHERE video_id=?",
+                             (vid,)).fetchone()[0]
+            if n >= drop_after:
+                conn.execute("DELETE FROM videos WHERE video_id=?", (vid,))
+                dropped += 1
+        conn.commit()
+        stored += len(items)
+        calls += 1
+        if calls % 300 == 0:
+            log(f"  {stored} snapshots, {yt.units} units used")
+    log(f"Daily snapshot: {stored} stored, {missing} missing "
+        f"({dropped} dropped after {drop_after} missing days).")
+
+
+def purge(conn: sqlite3.Connection, settings: dict) -> None:
+    """Delete statistics older than snapshot_retention_days (YouTube's 30-day limit)."""
+    days = settings["snapshot_retention_days"]
+    cutoff_time = (datetime.now(timezone.utc) - timedelta(days=days)).replace(microsecond=0)
+    cutoff_ts = cutoff_time.isoformat().replace("+00:00", "Z")
+    cutoff_date = (datetime.fromisoformat(local_date(settings)) - timedelta(days=days)).date().isoformat()
+    counts = {
+        "video_snapshots": conn.execute(
+            "DELETE FROM video_snapshots WHERE snap_time < ?", (cutoff_ts,)).rowcount,
+        "video_scores": conn.execute(
+            "DELETE FROM video_scores WHERE score_date < ?", (cutoff_date,)).rowcount,
+        "video_tags": conn.execute(
+            "DELETE FROM video_tags WHERE tag_date < ?", (cutoff_date,)).rowcount,
+        "channel_snapshots": conn.execute(
+            "DELETE FROM channel_snapshots WHERE snap_date < ?", (cutoff_date,)).rowcount,
+    }
+    conn.commit()
+    log(f"Purge (older than {days} days): "
+        + ", ".join(f"{k} {v}" for k, v in counts.items()))
+
+
+def write_meta(conn: sqlite3.Connection, path: Path, settings: dict) -> None:
+    """Small run summary for the site (counts only, no per-video data)."""
+    import json
+    q = lambda sql: conn.execute(sql).fetchone()[0]
+    run = conn.execute("SELECT * FROM runs ORDER BY run_id DESC LIMIT 1").fetchone()
+    now_local = datetime.now(ZoneInfo(settings["timezone"]))
+    meta = {
+        "data_as_of": now_local.replace(microsecond=0).isoformat(),
+        "channels": q("SELECT COUNT(*) FROM channels WHERE active=1"),
+        "videos": q("SELECT COUNT(*) FROM videos"),
+        "videos_long": q("SELECT COUNT(*) FROM videos WHERE format='long'"),
+        "videos_short": q("SELECT COUNT(*) FROM videos WHERE format='short'"),
+        "snapshot_days": q("SELECT COUNT(DISTINCT substr(snap_time, 1, 10)) FROM video_snapshots"),
+        "quota_used": run["quota_used"] if run else None,
+        "quota_stopped": bool(run["quota_stopped"]) if run else False,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    log(f"Wrote {path}")
+
+
 # -- run --------------------------------------------------------------------
 
 def status(conn: sqlite3.Connection) -> None:
@@ -287,6 +418,7 @@ def status(conn: sqlite3.Connection) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Radar fetch step")
     parser.add_argument("--status", action="store_true", help="print counts, no API calls")
+    parser.add_argument("--meta", type=Path, help="also write a run summary JSON here")
     args = parser.parse_args()
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -306,9 +438,11 @@ def main() -> int:
     try:
         apply_description_storage(conn, settings)
         log(f"Channels in CSV: {sync_channels(conn)}")
-        refresh_channel_stats(conn, yt, settings)
-        backfill_playlists(conn, yt)
-        fetch_new_video_details(conn, yt, settings)
+        refresh_channel_stats(conn, yt, settings)   # weekly
+        backfill_playlists(conn, yt)                # until every playlist is read
+        check_new_uploads(conn, yt)                 # daily, 1 unit per channel
+        fetch_new_video_details(conn, yt, settings) # new videos: details + first snapshot
+        snapshot_all(conn, yt, settings)            # daily snapshot, drop missing
     except QuotaStop as e:
         stopped, notes = True, str(e)
         log(f"Stopped: {e}. The next run continues where this one left off.")
@@ -317,7 +451,10 @@ def main() -> int:
                         WHERE run_id=?""", (utc_now(), yt.units, int(stopped), notes, run_id))
         conn.commit()
         log(f"Quota used this run: {yt.units} units.")
+    purge(conn, settings)  # always, even after a quota stop: the 28-day limit is a policy
     status(conn)
+    if args.meta:
+        write_meta(conn, args.meta, settings)
     return 0
 
 

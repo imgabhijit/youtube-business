@@ -1,0 +1,83 @@
+name: Daily Radar
+
+# Started once a day by cron-job.org (06:00 IST) through workflow_dispatch.
+# The database never touches git: it lives in the Actions cache only.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  actions: write        # to delete old database caches
+
+concurrency:
+  group: radar
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests
+
+      - name: Restore database
+        id: restore
+        uses: actions/cache/restore@v4
+        with:
+          path: data/radar.sqlite
+          key: radar-db-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: radar-db-
+
+      - name: Report cache
+        run: |
+          if [ -f data/radar.sqlite ]; then
+            echo "Restored database from cache: ${{ steps.restore.outputs.cache-matched-key }} ($(du -h data/radar.sqlite | cut -f1))"
+          else
+            echo "::warning::No cached database found. This run starts a full backfill (~3,400 units)."
+          fi
+
+      - name: Fetch
+        env:
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+        run: python scripts/fetch.py --meta site/data/meta.json
+
+      # Saved even if a later step fails, so a run's progress is never lost.
+      - name: Save database
+        if: always() && hashFiles('data/radar.sqlite') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: data/radar.sqlite
+          key: radar-db-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Delete older database caches (keep the newest 2)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh cache list --repo "$GITHUB_REPOSITORY" --key radar-db- --sort created_at --order desc --limit 100 --json key -q '.[].key' \
+            | tail -n +3 | while read -r key; do
+                echo "Deleting cache $key"
+                gh cache delete "$key" --repo "$GITHUB_REPOSITORY" || true
+              done
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@v4

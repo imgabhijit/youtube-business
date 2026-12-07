@@ -22,7 +22,7 @@ Topics (which subjects keep winning) are worked out **manually, locally, with an
 | Channel stats | Refreshed **weekly** |
 | Video stats | Snapshotted **daily** for every tracked video |
 | Snapshot retention | **28 days**, under YouTube's 30-day limit for non-authorized statistics. This is the intended scope, not a compromise: all four signals (trending, rising, evergreen, strong evergreen) are equally core, and all of them fit inside 28 days. Lifetime history is not needed |
-| Data in git | **Never.** SQLite lives in the Actions cache; the site gets JSON through the Pages deploy |
+| Data in git | **Never.** SQLite lives in the Actions cache only (no database artifact: decided 2026-12-08, section 16); the site gets JSON through the Pages deploy |
 | Shorts | Duration of 180 s or less = `short`. Always compared separately from long videos |
 | Topics | Manual, local, LLM-driven (Claude Code). The portal only displays the result |
 | Usage | Personal only, not a product |
@@ -612,7 +612,7 @@ jobs:
 - [ ] Weekly channel refresh, daily new uploads, daily snapshot of all videos.
 - [ ] Missing → drop after 2 days. Channels removed from the CSV → delete their videos.
 - [ ] Purge everything older than 28 days.
-- [ ] Workflow with cache, artifact and Pages deploy (section 13).
+- [ ] Workflow with cache and Pages deploy (section 13). No artifact (section 16, item 2).
 - **Done when:** three consecutive daily runs succeed, the cache is restored each time, and no commit is created.
 
 ### Phase 3: classification
@@ -669,7 +669,7 @@ jobs:
 ## 16. Open decisions (current iteration)
 
 1. **Site visibility.** Public GitHub Pages URL (anyone with the link) or behind Cloudflare Access.
-2. **Artifact visibility.** In a public repo, the 1-day DB artifact can be downloaded by any signed-in GitHub user. If that matters, make the repo private (Pages on a private repo needs GitHub Pro) or deploy the site to Cloudflare Pages instead.
+2. **Artifact visibility.** *Decided 2026-12-08: no database artifact; the Actions cache is the only copy. If it is lost, the next run backfills again (~3,400 units) and history restarts.* Background: in a public repo, the 1-day DB artifact can be downloaded by any signed-in GitHub user. If that matters, make the repo private (Pages on a private repo needs GitHub Pro) or deploy the site to Cloudflare Pages instead.
 3. **Floors.** 1,000 views may be high for small Hindi channels. Consider per-language floors after two weeks of data.
 4. **Cold tier.** Off at start; switch on only if needed.
 
