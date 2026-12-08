@@ -299,6 +299,12 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
     sizes[f"videos/*.json ({len(detail_ids)} files)"] = detail_bytes
 
     # -- meta -------------------------------------------------------------------
+    def daily_tags() -> dict[str, dict[str, int]]:
+        out: dict[str, dict[str, int]] = {}
+        for d, tag, n in conn.execute("SELECT tag_date, tag, COUNT(*) FROM video_tags GROUP BY 1, 2"):
+            out.setdefault(d, {})[tag] = n
+        return out
+
     run = conn.execute("""SELECT finished_at, quota_used, quota_stopped FROM runs
                           WHERE finished_at IS NOT NULL ORDER BY run_id DESC LIMIT 1""").fetchone()
     as_of = (datetime.fromisoformat(run[0].replace("Z", "+00:00")) if run else now).astimezone(tz)
@@ -318,6 +324,11 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
         "quota_stopped": bool(run[2]) if run else False,
         "counts": {**counts, "promoted": len(pr_rows)},
         "links": link_out["counts"],
+        # Run history for the Channels page: the last 14 runs, and tag counts per day.
+        "runs": [[epoch(r[0]), epoch(r[1]), r[2], r[3], r[4]] for r in conn.execute(
+            """SELECT started_at, finished_at, quota_used, quota_stopped, notes FROM runs
+               ORDER BY run_id DESC LIMIT 14""")],
+        "daily": [[d, *[n.get(t, 0) for t in TAG]] for d, n in sorted(daily_tags().items(), reverse=True)[:14]],
         "thresholds": {
             "trending": settings["trending"]["ratio_min"],
             "rising": settings["rising"]["ratio_min"],

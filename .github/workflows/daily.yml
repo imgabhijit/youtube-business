@@ -81,9 +81,22 @@ jobs:
                 gh cache delete "$key" --repo "$GITHUB_REPOSITORY" || true
               done
 
+      # Browsers keep assets/app.js and style.css for 10 minutes (or longer). Each
+      # release gets its own address (?v=<commit>), so a new version shows at once.
+      - name: Stamp asset versions
+        run: |
+          v="${GITHUB_SHA::7}"
+          sed -i -e "s#assets/app\.js\"#assets/app.js?v=$v\"#" -e "s#assets/style\.css\"#assets/style.css?v=$v\"#" site/*.html
+          grep -h -o 'assets/[a-z]*\.[a-z]*?v=[0-9a-f]*' site/index.html
+
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
 
       - id: deploy
         uses: actions/deploy-pages@v4
+
+      # Fails the run (GitHub then emails you) when the quota ran out or many videos
+      # have no snapshot today. The site is already published by then.
+      - name: Health check
+        run: python scripts/fetch.py --check

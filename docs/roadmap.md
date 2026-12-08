@@ -19,15 +19,17 @@ Topics (which subjects keep winning) are worked out **manually, locally, with an
 | Languages | Hindi, English, Hinglish. No South Indian languages |
 | Videos tracked | **Every video of every channel** (about 80,600 at start), long videos and Shorts |
 | Run frequency | **Once a day**, about 06:00 IST, via cron-job.org → `workflow_dispatch` (same pattern as News Hub) |
-| Channel stats | Refreshed **weekly** |
+| Channel stats | Refreshed **daily** (statistics, About text, join date: about 3 units) |
 | Video stats | Snapshotted **daily** for every tracked video |
-| Snapshot retention | **28 days**, under YouTube's 30-day limit for non-authorized statistics. This is the intended scope, not a compromise: all four signals (trending, rising, evergreen, strong evergreen) are equally core, and all of them fit inside 28 days. Lifetime history is not needed |
+| Snapshot retention | **29 days**, under YouTube's 30-day limit for non-authorized statistics (29 so that a full 28-day window, day 0 to day 28, exists). This is the intended scope, not a compromise: all four signals (trending, rising, evergreen, strong evergreen) are equally core, and all of them fit inside 28 days. Lifetime history is not needed |
 | Data in git | **Never.** SQLite lives in the Actions cache only (no database artifact: decided 2026-12-08, section 16); the site gets JSON through the Pages deploy |
 | Shorts | Duration of 180 s or less = `short`. Always compared separately from long videos |
 | Topics | Manual, local, LLM-driven (Claude Code). The portal only displays the result |
 | Usage | Personal only, not a product |
 | Per-video metrics | vidIQ-style: views and views per hour (VPH) for 24 h, first 7 days, first 28 days and all time, plus engagement and outlier (× channel norm). Charts limited to the 28-day window (section 9A) |
 | Promoted videos | Tracked on their own page from iteration 1, using the API's paid-promotion flag plus the description link most likely to be the promotion. Full description and link analysis was brought forward to Phase 4c (section 17) |
+| Money signals | Besides trending and evergreen, the portal shows how the niche makes money: sponsors, affiliate links, coupon codes, own products, booking links, emails and WhatsApp contacts (sections 17 and 18) |
+| Look | Light and dark theme (auto follows the device; the Theme button in the header cycles Auto, Light, Dark and is remembered in the browser) |
 
 ---
 
@@ -60,12 +62,12 @@ flowchart LR
     CACHE[(Actions cache<br/>radar.sqlite)] <-->|restore / save| GHA
     GHA -->|YouTube Data API v3| YT[(YouTube)]
     GHA -->|build JSON + pages| PAGES[GitHub Pages site]
-    GHA -->|1-day artifact, backup only| ART[radar.sqlite artifact]
     PAGES -->|fetch site JSON over HTTPS| LOCAL[Local Claude Code<br/>topic session]
     LOCAL -->|topics.json, force-push| TOPICBR[topics branch<br/>single commit]
     LOCAL -->|gh workflow run| PUB[publish-topics.yml]
     TOPICBR --> PUB
     PUB -->|redeploy| PAGES
+    GHA -->|run fails: quota or missing snapshots| MAIL[GitHub email]
 ```
 
 ---
@@ -78,16 +80,17 @@ flowchart TD
     B --> C{DB exists?}
     C -- No --> BF[Backfill: every video of every channel<br/>~3,400 units, once]
     C -- Yes --> D
-    BF --> D[Weekly? refresh channel stats<br/>channels.list, 3 units]
+    BF --> D[Refresh channel stats and About text<br/>channels.list, 3 units]
     D --> E[New uploads: playlistItems.list<br/>1 page per channel, 130 units]
     E --> F[Insert new video rows]
     F --> G[Snapshot all tracked videos<br/>videos.list x50, ~1,610 units]
     G --> H[Mark missing videos; drop if missing 2 days]
-    H --> I[Purge snapshots older than 28 days]
+    H --> I[Purge snapshots older than 29 days]
     I --> J[Classify: trending / rising / evergreen]
-    J --> K[Write site JSON]
-    K --> L[Save radar.sqlite to cache + 1-day artifact]
-    L --> M[Deploy Pages]
+    J --> K[Write site JSON: lists, links, Channelytics, run history]
+    K --> L[Save radar.sqlite to cache]
+    L --> M[Stamp asset versions, deploy Pages]
+    M --> N[Health check: fail the run if quota ran out<br/>or over 2% of videos lack today's snapshot]
 ```
 
 ### 4.1 API calls and quota
@@ -95,7 +98,7 @@ flowchart TD
 | Step | Call | Parts | Batch | Units |
 |---|---|---|---|---|
 | Resolve handles → IDs (setup, once) | `channels.list?forHandle=@handle` | `id,snippet,statistics,contentDetails` | 1 handle per call | ~111 once (19 rows already have IDs) |
-| Channel stats (weekly) | `channels.list?id=` | `snippet,statistics,contentDetails` | 50 IDs | 3 |
+| Channel stats (daily) | `channels.list?id=` | `snippet,statistics,contentDetails` | 50 IDs | 3 |
 | New uploads (daily) | `playlistItems.list` on uploads playlist (`UU…`) | `contentDetails` | 50 items, 1 page | 130 |
 | Backfill (once) | `playlistItems.list`, all pages | `contentDetails` | 50 | ~1,800 once |
 | New video details | `videos.list` | `snippet,contentDetails,statistics,liveStreamingDetails,paidProductPlacementDetails` | 50 | 1–2 |
@@ -189,7 +192,9 @@ Notes:
 - `has_paid_promotion`: from `paidProductPlacementDetails.hasPaidProductPlacement`. This is the creator's own "includes paid promotion" declaration. Creators who don't tick it are not flagged (iteration 2 catches some of those from the description).
 - `description`: stored **zlib-compressed** (read it with `db.unpack_text()`), and rewritten only when `description_hash` changes. `description_storage` in `settings.yaml` chooses `all` (every video's full text, the default) or `promoted` (full text only for paid-promotion videos; every video still keeps `first_link` and `description_hash`).
 - `first_link`: the first `http(s)://` URL in the description, as written (no redirects followed in iteration 1). `first_link_domain`: its host, lower-case, without `www.`.
-- `VIDEO_SNAPSHOTS`, `VIDEO_SCORES` and `VIDEO_TAGS` are purged beyond 28 days. `CHANNEL_SNAPSHOTS` too.
+- `VIDEO_SNAPSHOTS`, `VIDEO_SCORES` and `VIDEO_TAGS` are purged beyond 29 days. `CHANNEL_SNAPSHOTS` too.
+- `CHANNELS.description` (About text) and `CHANNELS.published_at` (join date) were added in schema version 3; `db.migrate()` upgrades older databases in place.
+- `RUNS` keeps one row per run (start, finish, quota used, stopped early, notes); the site shows the last 14.
 - `VIDEOS` rows are refreshed (title, thumbnail) whenever metadata changes, so they're never stale.
 - Size estimate: 80,600 videos × 28 days ≈ 2.3 M snapshot rows plus 2.3 M score rows ≈ 150 MB. Compress (`zstd`) before saving to cache if needed.
 
@@ -310,7 +315,7 @@ Every tag records its `basis` (`channel_norm`, `subs_fallback`, `old_catalogue`)
 | Fallback cases (section 7.4) | The fallback ratio, with `basis` showing which rule was used |
 | Live, upcoming, or no gain data yet | No score (shown as "–", listed last) |
 
-Stored in `VIDEO_TAGS` as `ratio` for tagged videos, and in a `VIDEO_SCORES` row (video_id, score_date, outlier, basis, g1, g7, vph) for every video; both purged after 28 days.
+Stored in `VIDEO_TAGS` as `ratio` for tagged videos, and in a `VIDEO_SCORES` row (video_id, score_date, outlier, basis, g1, g7, vph) for every video; both purged after 29 days.
 
 **Every list page is sorted by outlier score, highest first.** Two alternative sorts are one click away:
 
@@ -373,12 +378,13 @@ All pages are static HTML and JS reading JSON written by step K. Every page show
 | 4 | Strong evergreen | `strong-evergreen.html` | `strong_evergreen.json` | Videos evergreen in 3 or more of the last 4 weekly checkpoints. Columns as Evergreen, plus each of the 4 weekly scores | Outlier score (this week), descending; ties by average of the 4 weekly scores |
 | 5 | Promoted | `promoted.html` | `promoted.json` | Every video with `has_paid_promotion = true`. Columns: thumbnail, title, channel, age, views, 24 h gain, VPH, outlier score, the description link most likely to be the promotion (section 17; first link if none is typed), its domain and type. Summary block by domain: which sponsors or products appear most, across how many channels | Outlier score, descending |
 | 6 | All videos | `videos.html` | `all_videos.json` (compact rows) | Every tracked video (~80,600): title, channel, age, format, views, 24 h gain, 7-day gain, outlier score, current tag if any. Paginated at 100, with title search. Shows near-misses (for example 1.8× when trending needs 2×) | Outlier score, descending |
-| 7 | Channels | `channels.html` | `channels.json` | All 130 channels: subscribers, weekly change, video count, uploads in 30 days, last upload, counts of trending / rising / evergreen / strong evergreen / promoted videos. Click → that channel's videos | Channel list: number of tagged videos, descending. Channel's videos: outlier score, descending |
+| 7 | Channels | `channels.html` | `channels.json` | All 130 channels: subscribers, 7-day change, views gained in 24 h and 7 d, video count, uploads in 30 days, last upload, sponsors in 90 days, last sponsor, counts of trending / rising / evergreen / strong evergreen / promoted videos, and the channel's own email under its name. Click → Channelytics. At the bottom, **Run history** (last 14 runs: when, how long, quota, result; tags per day); `channels.html#runs` opens it | Number of tagged videos, descending |
 | 8 | Video detail | `video.html?id=` | `videos/<id>.json` (only for tagged and promoted videos) | Section 9A: metric tiles, 24 h / 7 days / 28 days / All tabs, 28-day VPH chart. Untagged videos show the row data from All videos | – |
+| 11 | Channelytics | `channel.html?id=` | `channels/<id>.json` | Section 18: one channel at a glance: About, views gained, frequency, promotions, own links and contacts, videos | – |
 | 9 | Topics | `topics.html` | `topics.json` | The latest **manual** topic session (section 10), with its run date. Empty until the first run | As the session sets it |
-| 10 | Links | `links.html?tab=` | `links/<type>.json`, `links/<type>-<n>.json` | Section 17. Tabs: Sponsors, Affiliate, Own products, Booking & leads, Short links, Hero videos, People, Other. Each tab lists sites (or profiles, or linked videos) with channels, videos, views, latest use, declared-paid count and markers; click one for every link behind it with the text around it, then Copy for an LLM, Download .txt or .csv. The video detail page lists every link in that video's description with its type | Channels, descending |
+| 10 | Links | `links.html?tab=` | `links/<type>.json`, `links/<type>-<n>.json` | Section 17. Tabs: Sponsors, Affiliate, Coupons, Emails, Own products, Booking & leads, Short links, YouTube, People, Other. Each tab lists sites (or profiles, or linked videos) with channels, videos, views, latest use, declared-paid count and markers; click one for every link behind it with the text around it, then Copy for an LLM, Download .txt or .csv. The video detail page lists every link in that video's description with its type | Channels, descending |
 
-Every page shows "Data as of <date, time IST>". Video titles link to YouTube. Thumbnails use the API's URLs (no downloads). `all_videos.json` is about 8 MB raw (around 2 MB compressed by Pages); load it once and filter in the browser.
+Every page shows "Data as of <date, time IST>" and the Theme button. Video titles link to YouTube. Thumbnails use the API's URLs (no downloads). `all_videos.json` is about 8 MB raw (around 2 MB compressed by Pages); load it once and filter in the browser.
 
 ---
 
@@ -409,7 +415,7 @@ flowchart TD
 6. **Publish:** `scripts/push_topics.sh` commits `topics.json` alone on an orphan `topics` branch and force-pushes it (one commit, no history). Then it runs `gh workflow run publish-topics.yml`.
 7. **Deploy:** `publish-topics.yml` restores the latest `radar.sqlite` from the Actions cache (read only, no API calls), reruns `build_site_data.py`, adds `topics.json` from the `topics` branch, and redeploys Pages. The daily run also picks up `topics.json` from the `topics` branch every day.
 
-Backup path: if the site JSON isn't enough (for example a full 28-day history of a video), download the 1-day database artifact with `gh run download -n radar-db`. Run the daily workflow first if the artifact has expired.
+There is no database download (no artifact, section 16 item 2): the site JSON is the input. `videos/<id>.json` holds the 28-day history of every tagged and promoted video.
 
 ### What the clustering looks for
 - Topics that are evergreen or strong evergreen on **2 or more channels**: the strongest signal.
@@ -455,6 +461,7 @@ snapshot_retention_days: 29
 channel_refresh_days: 1
 short_max_seconds: 180
 quota_stop_at: 9000
+description_storage: all     # or 'promoted'
 
 trending:
   max_age_days: 7
@@ -502,8 +509,8 @@ cold_tier:
 ```
 youtube-business/
 ├── .github/workflows/
-│   ├── daily.yml                 # cache restore → fetch → classify → JSON → cache save → artifact → Pages
-│   └── publish-topics.yml        # manual: add topics.json from the topics branch and redeploy
+│   ├── daily.yml                 # tests → cache restore → fetch → classify → JSON → cache save → stamp → Pages → health check
+│   └── publish-topics.yml        # Phase 5 (not built yet): add topics.json from the topics branch and redeploy
 ├── config/
 │   ├── channels.csv              # from the Tracker sheet (130 channels)
 │   └── settings.yaml             # all thresholds (section 11)
@@ -511,18 +518,24 @@ youtube-business/
 │   ├── resolve_channels.py       # once: handles → channel IDs, writes back to channels.csv
 │   ├── db.py                     # schema, migrations, purge
 │   ├── youtube.py                # API client, batching, quota counter, retries
-│   ├── fetch.py                  # steps B–I (backfill, channels, uploads, snapshots, drop, purge)
+│   ├── fetch.py                  # steps B–I (backfill, channels, uploads, snapshots, drop, purge); --check = health check
 │   ├── classify.py               # step J (section 7)
-│   ├── build_site_data.py        # step K: trending/rising/evergreen/channels JSON
-│   ├── fetch_site_data.py        # local only: download site JSON → local/topic_input.json
-│   └── push_topics.sh            # local only: force-push topics.json + trigger publish-topics.yml
+│   ├── build_site_data.py        # step K: every site JSON file, meta.json with run history
+│   ├── links.py                  # section 17: description and link analysis
+│   ├── channelytics.py           # section 18: one JSON file per channel
+│   ├── shot.py                   # local only: screenshot a page of the local site (headless Edge)
+│   ├── fetch_site_data.py        # Phase 5: download site JSON → local/topic_input.json
+│   └── push_topics.sh            # Phase 5: force-push topics.json + trigger publish-topics.yml
 ├── site/
 │   ├── index.html  rising.html  evergreen.html  strong-evergreen.html
-│   ├── promoted.html  videos.html  channels.html  video.html  topics.html
+│   ├── promoted.html  videos.html  channels.html  channel.html  video.html
+│   ├── links.html  topics.html
 │   └── assets/ app.js  style.css
 ├── tests/
 │   ├── test_classify.py          # synthetic snapshots → expected tags
-│   └── fixtures/
+│   ├── test_links.py             # link types, coupons, emails, WhatsApp
+│   ├── test_channelytics.py      # views gained, promotions, contacts
+│   └── test_phase1.py  test_phase2.py  test_site_data.py
 ├── docs/
 │   ├── roadmap.md                # this file
 │   └── cron-setup.md
@@ -534,115 +547,91 @@ youtube-business/
 
 ## 13. Workflow outline (`daily.yml`)
 
-```yaml
-name: Daily Radar
-on:
-  workflow_dispatch:
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-concurrency:
-  group: radar
-  cancel-in-progress: false
-jobs:
-  run:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: '3.12', cache: 'pip' }
-      - run: pip install -r requirements.txt
-      - uses: actions/cache/restore@v4
-        with:
-          path: data/radar.sqlite
-          key: radar-db-${{ github.run_id }}
-          restore-keys: radar-db-
-      - name: Fetch
-        env: { YOUTUBE_API_KEY: '${{ secrets.YOUTUBE_API_KEY }}' }
-        run: python scripts/fetch.py
-      - run: python scripts/classify.py
-      - run: python scripts/build_site_data.py   # writes site/data/*.json
-      - name: Add latest manual topics
-        run: |
-          git fetch origin topics --depth 1 || true
-          git show origin/topics:topics.json > site/data/topics.json 2>/dev/null || echo '{}' > site/data/topics.json
-      - uses: actions/cache/save@v4
-        with:
-          path: data/radar.sqlite
-          key: radar-db-${{ github.run_id }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: radar-db
-          path: data/radar.sqlite
-          retention-days: 1
-      - uses: actions/upload-pages-artifact@v3
-        with: { path: site }
-      - id: deploy
-        uses: actions/deploy-pages@v4
-```
+The file itself is the reference; the steps, in order:
+
+1. Checkout, Python 3.12, `pip install -r requirements.txt`.
+2. **Unit tests** (`python -m unittest discover -s tests`): a failing test stops the run before any API call.
+3. **Restore database** from the Actions cache (`radar-db-<run id>-<attempt>`, falling back to the newest `radar-db-`). A missing cache is reported as a warning and starts a full backfill.
+4. **Fetch** (`fetch.py`, uses the `YOUTUBE_API_KEY` secret), **Classify**, **Build site data**.
+5. **Save database** to the cache, even if a later step fails. Older caches are deleted, keeping the newest 2.
+6. **Stamp asset versions:** `assets/app.js` and `assets/style.css` become `…?v=<short commit>` in every page, so browsers load a new release at once instead of a copy up to 10 minutes old.
+7. Upload the `site/` folder and **deploy Pages**.
+8. **Health check** (`fetch.py --check`): fails the run when the quota ran out or more than 2% of active videos have no snapshot in the last 26 hours. The site is already deployed; the failed run makes GitHub email the repo owner.
+
+Concurrency group `radar` (no overlapping runs), timeout 60 minutes, permissions: read contents, write Pages, write Actions (cache cleanup). No commits and no artifact.
 
 ---
 
 ## 14. Phases and tasks
 
+**Status, 2026-12-08:** Phases 0 to 4c, Channelytics (4d) and the site polish (4e) are built, tested (86 unit tests run in every workflow) and live. The first daily runs are in; several "done when" checks need days of data (three runs in a row, plausible tag counts, the 50-video hand check of link types). Phase 5 starts after 2026-12-15, once a week of snapshots exists.
+
 ### Phase 0: setup
-- [ ] Create repo `youtube-business` (public code). Pages source: **GitHub Actions**.
-- [ ] Add `YOUTUBE_API_KEY` secret from a **new Google Cloud project** for this tool, so its 10,000 daily units aren't shared with News Hub. Separate tools may use separate projects; one tool must not be split across several.
-- [ ] Add `config/channels.csv` (provided with this roadmap).
-- [ ] `resolve_channels.py` (one time):
+- [x] Create repo `youtube-business` (public code). Pages source: **GitHub Actions**.
+- [x] Add `YOUTUBE_API_KEY` secret from a **new Google Cloud project** for this tool, so its 10,000 daily units aren't shared with News Hub. Separate tools may use separate projects; one tool must not be split across several.
+- [x] Add `config/channels.csv` (provided with this roadmap).
+- [x] `resolve_channels.py` (one time):
     - For each row with a `handle` and no `channel_id`, call `channels.list?forHandle=@handle&part=id,snippet,statistics,contentDetails` (1 unit each, ~111 calls).
     - Write back only identifiers: `channel_id` and `uploads_playlist_id` (`contentDetails.relatedPlaylists.uploads`, normally `UC…` → `UU…`). Do **not** write subscribers, video counts or other statistics into `channels.csv`, because the CSV is committed to git; statistics go only into the database.
     - Skip rows that already have a `channel_id` (19 today), so re-running is safe and costs nothing.
     - Report handles that return no channel, or whose title doesn't match the `name` column, for a manual check.
     - From then on, every call uses `channel_id` only (`channels.list?id=` in batches of 50); handles are kept just for display.
-- [ ] cron-job.org job: daily 00:30 UTC (06:00 IST) → `workflow_dispatch` on `daily.yml`.
+- [x] cron-job.org job: daily 00:30 UTC (06:00 IST) → `workflow_dispatch` on `daily.yml`.
 - **Done when:** all 130 rows have a `UC…` channel ID.
 
 ### Phase 1: database and backfill
-- [ ] `db.py` schema (section 5), with indexes on `(video_id, snap_time)` and `(channel_id, published_at)`.
-- [ ] `youtube.py`: batching of 50, retries with backoff, a quota counter that stops at `quota_stop_at`.
-- [ ] Backfill all uploads playlists and video details. Resumable: a half-finished backfill continues next run.
+- [x] `db.py` schema (section 5), with indexes on `(video_id, snap_time)` and `(channel_id, published_at)`.
+- [x] `youtube.py`: batching of 50, retries with backoff, a quota counter that stops at `quota_stop_at`.
+- [x] Backfill all uploads playlists and video details. Resumable: a half-finished backfill continues next run.
 - **Done when:** the DB holds ~80,600 videos with one snapshot each, and the quota used is logged.
 
 ### Phase 2: daily pipeline
-- [ ] Weekly channel refresh, daily new uploads, daily snapshot of all videos.
-- [ ] Missing → drop after 2 days. Channels removed from the CSV → delete their videos.
-- [ ] Purge everything older than 28 days.
-- [ ] Workflow with cache and Pages deploy (section 13). No artifact (section 16, item 2).
+- [x] Daily channel refresh (statistics and About text), daily new uploads, daily snapshot of all videos.
+- [x] Missing → drop after 2 days. Channels removed from the CSV → delete their videos.
+- [x] Purge everything older than 29 days.
+- [x] Workflow with cache and Pages deploy (section 13). No artifact (section 16, item 2).
 - **Done when:** three consecutive daily runs succeed, the cache is restored each time, and no commit is created.
 
 ### Phase 3: classification
-- [ ] `classify.py` implementing section 7, with all values from `settings.yaml`.
-- [ ] Unit tests with synthetic snapshot series: a clear trending case, a rare-uploader fallback, an evergreen with no recent uploads, a live stream skipped, a Short compared only with Shorts.
+- [x] `classify.py` implementing section 7, with all values from `settings.yaml`.
+- [x] Unit tests with synthetic snapshot series: a clear trending case, a rare-uploader fallback, an evergreen with no recent uploads, a live stream skipped, a Short compared only with Shorts.
 - **Done when:** tests pass and a real run produces plausible counts (expect dozens of trending and a few hundred evergreen, not thousands).
 
 ### Phase 4: site
-- [ ] `build_site_data.py` writes the four JSON files plus `meta.json` (run time, quota used, counts).
-- [ ] Outlier score for every video daily (`VIDEO_SCORES`), section 7.5.
-- [ ] Pages 1–9 in section 9, each sorted by outlier score descending by default, with the sorts and filters in 7.5.
-- [ ] "Data as of" on every page.
+- [x] `build_site_data.py` writes the four JSON files plus `meta.json` (run time, quota used, counts).
+- [x] Outlier score for every video daily (`VIDEO_SCORES`), section 7.5.
+- [x] Pages 1–9 in section 9, each sorted by outlier score descending by default, with the sorts and filters in 7.5.
+- [x] "Data as of" on every page.
 - **Done when:** all pages load in under 2 s with the full dataset, and filters work on mobile.
 
 ### Phase 4b: promoted videos (iteration 1)
-- [ ] Store `has_paid_promotion`, `description`, `description_hash`, `first_link`, `first_link_domain` from the daily `videos.list` call.
-- [ ] First-link extraction: the first `https?://` URL in the description; strip trailing punctuation; lower-case the host; drop `www.`.
-- [ ] `promoted.json` and `promoted.html` (section 9), with the by-domain summary.
-- [ ] `video.html` detail page with the metric tiles and the 28-day VPH chart (section 9A).
+- [x] Store `has_paid_promotion`, `description`, `description_hash`, `first_link`, `first_link_domain` from the daily `videos.list` call.
+- [x] First-link extraction: the first `https?://` URL in the description; strip trailing punctuation; lower-case the host; drop `www.`.
+- [x] `promoted.json` and `promoted.html` (section 9), with the by-domain summary.
+- [x] `video.html` detail page with the metric tiles and the 28-day VPH chart (section 9A).
 - **Done when:** the promoted page lists every flagged video with a first link where one exists, and the counts match a manual spot-check of 10 videos.
 
 ### Phase 4c: description and link analysis (section 17)
-- [ ] `scripts/links.py`: every URL and @mention in each stored description, with its position, line and heading; typed by rules (section 17). No API calls, no requests to the linked sites.
-- [ ] Repeat rate per channel: footer ("standing") links, the creator's own sites and profiles, hero videos.
-- [ ] Site files: `links/<type>.json` (one row per site, profile or linked video) and `links/<type>-<n>.json` (one row per channel and URL, packed into files of about 250 KB, loaded on click); typed link list in `videos/<id>.json`; promoted videos get their most likely promotion link.
-- [ ] `links.html` with the eight tabs, Copy for an LLM, Download .txt / .csv (one item or a whole tab).
+- [x] `scripts/links.py`: every URL and @mention in each stored description, with its position, line and heading; typed by rules (section 17). No API calls, no requests to the linked sites.
+- [x] Repeat rate per channel: footer ("standing") links, the creator's own sites and profiles, hero videos.
+- [x] Site files: `links/<type>.json` (one row per site, profile or linked video) and `links/<type>-<n>.json` (one row per channel and URL, packed into files of about 250 KB, loaded on click); typed link list in `videos/<id>.json`; promoted videos get their most likely promotion link.
+- [x] `links.html` with ten tabs (coupons and emails added later), Copy for an LLM, Download .txt / .csv (one item or a whole tab).
 - **Done when:** a hand check of 50 random videos agrees with the type given to their links in most cases, and the Short links tab lists each short link once.
 
-### Phase 5: manual topics (option A)
+### Phase 4d: Channelytics (section 18)
+- [x] Schema v3: About text and join date, refreshed daily.
+- [x] `scripts/channelytics.py`: views gained (24 h, 7 d, 28 d), content and frequency, promotions with coupon codes, standing links, own contacts.
+- [x] `channel.html` with five tabs: Overview, Promotions, Their links, Videos, Promoted videos. Every channel name links to it.
+- [x] Emails (also hidden forms) and WhatsApp numbers in the link analysis; Emails tab on the Links page; own email on the Channels list.
+- **Done when:** the 24 h, 7 d and 28 d windows fill in (from 2026-12-09, about 2026-12-15 and 2027-01-05) and look plausible against an outside estimate (Social Blade or vidIQ).
+
+### Phase 4e: site polish
+- [x] Light and dark theme, with Auto following the device.
+- [x] Asset versions stamped on every deploy (no stale `app.js` after a release).
+- [x] Run history on the Channels page (`channels.html#runs`).
+- [x] Failure alert: the health check fails the run, and GitHub emails the owner.
+
+### Phase 5: manual topics (option A), after 2026-12-15
 - [ ] `fetch_site_data.py`: downloads the site JSON into `local/` and builds `local/topic_input.json`.
 - [ ] `docs/topic-session.md`: instructions for Claude Code (clustering rules, the "2+ channels" signal, output schema).
 - [ ] `schemas/topics.schema.json` and validation.
@@ -653,30 +642,30 @@ jobs:
 
 ### Phase 6: hardening (optional)
 - [ ] Cold tier (section 6) if quota gets tight.
-- [ ] Failure alert: the workflow fails loudly if quota is exhausted before snapshots finish.
-- [ ] `meta.json` history: last 7 runs' quota and counts, shown on the Channels page.
-- [ ] Site behind Cloudflare Access if you want it fully private.
+- [x] Failure alert: done in Phase 4e (health check step).
+- [x] `meta.json` history: last 14 runs and tags per day, on the Channels page (Phase 4e).
+- [ ] Site behind Cloudflare Access if you want it fully private (section 16, item 1).
 - [ ] Early tracking: a 3-hourly workflow for videos under 48 hours old (section 9A), if you want the first-day curve.
 
 ---
 
 ## 15. Compliance checklist (YouTube API Developer Policies)
 
-- [ ] Statistics (views, likes, comments, subscribers) stored **28 days at most**, then deleted.
-- [ ] Video and channel metadata refreshed at least every 30 days (daily and weekly here).
-- [ ] Deleted or private videos removed within 2 days.
-- [ ] No API data committed to git. The DB lives in the Actions cache and a 1-day artifact.
+- [x] Statistics (views, likes, comments, subscribers) stored **29 days at most**, then deleted.
+- [x] Video and channel metadata refreshed at least every 30 days (daily here).
+- [x] Deleted or private videos removed within 2 days.
+- [x] No API data committed to git. The DB lives in the Actions cache only.
 - [ ] The `topics` branch is force-pushed (no history) and regenerated or cleared at least every 30 days.
-- [ ] Every page shows the data time.
-- [ ] Raw gains are shown next to any ratio. Ratios (× channel norm) are derived metrics; acceptable for personal use, but would need YouTube's audited permission if this ever became a public product.
-- [ ] API key only in GitHub Secrets. One Google Cloud project.
-- [ ] No `search.list`. No downloading of video or thumbnail files.
+- [x] Every page shows the data time.
+- [x] Raw gains are shown next to any ratio. Ratios (× channel norm) are derived metrics; acceptable for personal use, but would need YouTube's audited permission if this ever became a public product.
+- [x] API key only in GitHub Secrets (and a local `.env`, git-ignored). One Google Cloud project.
+- [x] No `search.list`. No downloading of video or thumbnail files.
 
 ---
 
 ## 16. Open decisions (current iteration)
 
-1. **Site visibility.** Public GitHub Pages URL (anyone with the link) or behind Cloudflare Access.
+1. **Site visibility.** Open. Today the site is a public GitHub Pages URL. Since it now lists creators' emails and WhatsApp numbers, a login is advisable. The simplest route: move hosting to Cloudflare Pages (free; the workflow deploys with `wrangler` instead of `deploy-pages`) and put Cloudflare Access in front of it (free for up to 50 users, login by a one-time code sent to an allowed email). GitHub Pages itself cannot require a login on a free plan, so Access needs the site on a Cloudflare-served domain. The Phase 5 fetch script then needs an Access service token.
 2. **Artifact visibility.** *Decided 2026-12-08: no database artifact; the Actions cache is the only copy. If it is lost, the next run backfills again (~3,400 units) and history restarts.* Background: in a public repo, the 1-day DB artifact can be downloaded by any signed-in GitHub user. If that matters, make the repo private (Pages on a private repo needs GitHub Pro) or deploy the site to Cloudflare Pages instead.
 3. **Floors.** 1,000 views may be high for small Hindi channels. Consider per-language floors after two weeks of data.
 4. **Cold tier.** Off at start; switch on only if needed.
@@ -752,7 +741,7 @@ Data: `site/data/channels/<id>.json`, written by `scripts/channelytics.py` durin
 | Videos | Every tracked video with views gained in 24 h and 7 d, tag, promotion types; filters for format and promotion |
 | Promoted videos | Videos with YouTube's paid-promotion flag, with what each description promotes (sponsors first, with codes) |
 
-A **Contact** strip under the About text shows the channel's own emails and WhatsApp numbers (else the ones found, marked "Someone else"); Their links lists every email and WhatsApp number with its share of videos. The Channels list shows each channel's own email under its name.
+A **Contact** strip under the About text shows the channel's own emails and WhatsApp numbers only; Their links lists them with their share of videos. Other people's emails found in the channel's descriptions (guests, sponsors, companies) stay on the Links page, Emails tab, filterable by channel. The Channels list shows each channel's own email under its name.
 
 **Views gained (estimate).** The sum of every tracked video's view change between the snapshot of the latest local day and the one N days before. A video with no snapshot on the first day counts all its views if it was published that day or later. A window needs a snapshot from its first day: until then it shows how many more days it needs. Retention is 29 days (under YouTube's 30-day limit), so the 28-day window exists from day 29. The page carries a disclaimer: private and deleted videos are not counted and snapshot times vary by a few hours.
 

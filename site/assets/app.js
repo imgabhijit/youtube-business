@@ -4,6 +4,28 @@
    their row number in channels.json. */
 "use strict";
 
+// Theme: "auto" follows the system, or the reader picks light or dark (kept in localStorage).
+const THEMES = { auto: "Auto", light: "Light", dark: "Dark" };
+function applyTheme(t) {
+  if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+  else delete document.documentElement.dataset.theme;
+}
+const savedTheme = () => { try { return localStorage.getItem("theme") || "auto"; } catch { return "auto"; } };
+let theme = new URLSearchParams(location.search).get("theme") || savedTheme();   // ?theme=light for one page
+if (!THEMES[theme]) theme = "auto";
+applyTheme(theme);
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button.theme");
+  if (!b) return;
+  const order = Object.keys(THEMES);
+  const next = order[(order.indexOf(theme) + 1) % order.length];
+  theme = next;
+  try { localStorage.setItem("theme", next); } catch { /* private mode: this page only */ }
+  applyTheme(next);
+  for (const x of document.querySelectorAll("button.theme")) x.textContent = `Theme: ${THEMES[next]}`;
+  if (document.body.dataset.page === "video") render();   // the chart takes its colours when drawn
+});
+
 const PAGE_SIZE = 100;
 const BASIS = { c: "Channel norm", s: "Subs fallback", o: "Old catalogue" };
 const BASIS_HELP = {
@@ -60,6 +82,33 @@ const PAGES = {
 
 let META = null, CHANNELS = [], CH_BY_ID = {};
 const $ = (s, el = document) => el.querySelector(s);
+
+// Page and tab descriptions (p.blurb) stay folded behind a small (i) button: in the
+// heading just above, else on their own line. #iblurb is a live count, always shown.
+const BLURB_OF = new WeakMap();
+function foldBlurbs() {
+  document.querySelectorAll("p.blurb:not([data-fold]):not(#iblurb)").forEach((p) => {
+    p.dataset.fold = "";
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "info";
+    b.setAttribute("aria-expanded", "false");
+    b.title = "What is this?";
+    const h = p.previousElementSibling;
+    b.setAttribute("aria-label", "What is this?");
+    if (h && /^H[12]$/.test(h.tagName)) h.append(" ", b);
+    else { b.classList.add("solo"); b.textContent = "About this list"; p.before(b); }
+    BLURB_OF.set(b, p);
+  });
+}
+new MutationObserver(foldBlurbs).observe(document.documentElement, { childList: true, subtree: true });
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button.info");
+  const p = b && BLURB_OF.get(b);
+  if (!p) return;
+  const open = p.classList.toggle("open");
+  b.setAttribute("aria-expanded", String(open));
+});
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const yt = (id) => `https://www.youtube.com/watch?v=${encodeURIComponent(id)}`;
 const dash = () => `<span class="dim">–</span>`;
@@ -134,7 +183,8 @@ function header(active) {
   }).join("");
   return `<header><div class="wrap">
     <div class="top"><a class="brand" href="index.html">YouTube Business Radar</a>
-      <span class="asof">Data as of ${asOf}${META ? ` · ${META.channels} channels · ${META.videos.toLocaleString("en-IN")} videos · ${META.snapshot_days} of 29 days of snapshots` : ""}</span></div>
+      <span class="asof">Data as of ${asOf}${META ? ` · ${META.channels} channels · ${META.videos.toLocaleString("en-IN")} videos · ${META.snapshot_days} of 29 days of snapshots` : ""}</span>
+      <button type="button" class="theme" title="Switch between following the system, light and dark">Theme: ${THEMES[theme]}</button></div>
     <nav>${links}</nav></div></header>`;
 }
 
@@ -361,6 +411,26 @@ function channelsPage() {
   }
   bindFilters(state, CH_DEFAULTS, draw);
   draw();
+  $("main").insertAdjacentHTML("beforeend", runHistory());
+  if (location.hash === "#runs") $("#runs")?.scrollIntoView();
+}
+
+// Last runs of the daily workflow (meta.json): when, quota, whether it stopped early, tags per day.
+function runHistory() {
+  const runs = META.runs || [], daily = META.daily || [];
+  if (!runs.length) return "";
+  const when = (t) => (t ? new Date(t * 1000).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }) : "–");
+  const mins = (a, b) => (a && b ? `${Math.max(1, Math.round((b - a) / 60))} min` : "–");
+  return `<details class="runs" id="runs"${location.hash === "#runs" ? " open" : ""}><summary>Run history <span class="dim">(last ${runs.length} runs of the daily workflow)</span></summary>
+    <div class="cgrid"><table class="tbl"><thead><tr><th class="l">Started (IST)</th><th>Took</th><th>Quota used</th><th class="l">Result</th></tr></thead><tbody>
+      ${runs.map(([s, f, q, stopped, notes]) => `<tr><td class="l">${when(s)}</td><td class="m" data-k="Took">${mins(s, f)}</td>
+        <td class="m" data-k="Quota">${q == null ? dash() : q.toLocaleString("en-IN")}</td>
+        <td class="l">${!f ? `<span class="tag">Did not finish</span>` : stopped ? `<span class="tag" title="${esc(notes || "")}">Stopped: quota ran out</span>` : `<span class="x ok">OK</span>`}</td></tr>`).join("")}
+    </tbody></table>
+    ${daily.length ? `<table class="tbl"><thead><tr><th class="l">Day</th><th>Trending</th><th>Rising</th><th>Evergreen</th><th>Strong</th></tr></thead><tbody>
+      ${daily.map(([d, t, r, e, s]) => `<tr><td class="l">${esc(d)}</td><td class="m" data-k="Trending">${t}</td><td class="m" data-k="Rising">${r}</td><td class="m" data-k="Evergreen">${e}</td><td class="m" data-k="Strong">${s}</td></tr>`).join("")}
+    </tbody></table>` : ""}</div>
+    <p class="note">The daily quota is 10,000 units; a normal day uses about 1,800. A run that stops early continues where it left off next time.</p></details>`;
 }
 
 // ---------------------------------------------------------------- topics page
@@ -600,7 +670,6 @@ function cxOverview(body, state, d, c, promos, videos, show) {
       .map((r) => t === "coupon" ? r.codes[0] : r.label);
     return [t, label, n, names];
   });
-  const paidN = videos.filter((x) => x.paid).length;
   body.innerHTML = `
     <h2 class="h2">Views gained</h2>
     <div class="tiles cx5">
@@ -644,7 +713,6 @@ function cxOverview(body, state, d, c, promos, videos, show) {
     <h2 class="h2">Money at a glance <span class="dim">(from the links in their video descriptions, all time; click a card to see the list)</span></h2>
     <div class="money">${money.map(([t, label, n, names]) => `<button type="button" class="mcard m-${t}" data-type="${t}">
         <span class="k">${label}</span><b>${n}</b><span class="names">${n ? esc(names.join(", ")) + (n > 3 ? "…" : "") : "None found"}</span></button>`).join("")}
-      <div class="mcard m-paid"><span class="k">Paid-promotion videos</span><b>${paidN}</b><span class="names">YouTube's "includes paid promotion" flag</span></div>
     </div>`;
   for (const b of body.querySelectorAll(".mcard[data-type]")) b.addEventListener("click", () => {
     Object.assign(state, { tab: "promotions", type: b.dataset.type, period: "", fresh: "" });
@@ -1048,10 +1116,10 @@ async function linksPage() {
       const slice = list.slice((state.page - 1) * PAGE_SIZE, state.page * PAGE_SIZE);
       const note = filterNote(state);
       $("#count").textContent = `${list.length.toLocaleString("en-IN")} of ${all.length.toLocaleString("en-IN")}${note ? " · " + note + " (counts are for these filters)" : ""}`;
-      $("#results").innerHTML = list.length ? `<table class="tbl"><thead><tr><th class="l">${state.tab === "youtube" ? "Linked video, playlist or channel" : state.tab === "people" ? "Profile or mention" : state.tab === "coupon" ? "Code · brand · offer" : "Site"}</th>
+      $("#results").innerHTML = list.length ? `<table class="tbl"><thead><tr><th class="l">${state.tab === "youtube" ? "Linked video, playlist or channel" : state.tab === "people" ? "Profile or mention" : state.tab === "coupon" ? "Code · brand · offer" : state.tab === "email" ? "Email address" : "Site"}</th>
           <th>Channels</th><th>Videos</th><th>Views</th><th>Latest use</th><th title="Videos where the creator declared paid promotion">Declared paid</th><th class="l">Markers</th></tr></thead><tbody>
         ${slice.map((r) => `<tr><td class="l"><a href="#" class="item" data-k="${esc(r.key)}"><b>${esc(r.label)}</b></a>
-            <div class="sub">${state.tab === "coupon" ? esc(r.subs.includes("standing") ? "Standing code in a channel's footer" : "Code in the video's own text") : `${r.urls.toLocaleString("en-IN")} distinct link${r.urls === 1 ? "" : "s"}`}${r.short && state.tab !== "short" ? ` · ${r.short} via short links` : ""}${q && grouped && r.group ? ` · ${esc(groupLabel(r.group))}` : ""}</div></td>
+            <div class="sub">${state.tab === "coupon" ? esc(r.subs.includes("standing") ? "Standing code in a channel's footer" : "Code in the video's own text") : state.tab === "email" ? `${r.channels === 1 ? "1 channel" : r.channels + " channels"}` : `${r.urls.toLocaleString("en-IN")} distinct link${r.urls === 1 ? "" : "s"}`}${r.short && state.tab !== "short" ? ` · ${r.short} via short links` : ""}${q && grouped && r.group ? ` · ${esc(groupLabel(r.group))}` : ""}</div></td>
           <td class="m" data-k="Channels">${r.channels}</td><td class="m" data-k="Videos">${num(r.videos)}</td><td class="m" data-k="Views">${num(r.views)}</td>
           <td class="m" data-k="Latest">${r.last ? age(r.last) + " ago" : dash()}</td><td class="m${r.paid ? "" : " blank"}" data-k="Paid">${r.paid ? num(r.paid) : dash()}</td>
           <td class="l">${subBadge(r.subs || "")}</td></tr>`).join("")}</tbody></table>

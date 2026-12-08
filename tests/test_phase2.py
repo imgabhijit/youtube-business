@@ -138,13 +138,19 @@ class DailyTests(unittest.TestCase):
             fetch.sync_channels(self.conn)
         self.assertEqual(self.q("SELECT COUNT(*) FROM channels"), 2)
 
-    def test_meta(self):
-        out = Path(self.tmp.name) / "site" / "data" / "meta.json"
-        self.conn.execute("INSERT INTO runs (started_at, quota_used) VALUES ('x', 5)")
-        fetch.write_meta(self.conn, out, SETTINGS)
-        import json
-        meta = json.loads(out.read_text(encoding="utf-8"))
-        self.assertEqual((meta["channels"], meta["videos"], meta["quota_used"]), (2, 70, 5))
+    def test_health(self):
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc)
+        self.conn.execute("INSERT INTO runs (started_at, quota_used, quota_stopped) VALUES ('x', 5, 0)")
+        self.assertEqual(fetch.health(self.conn, now), [])            # every video snapshotted
+        self.conn.execute("INSERT INTO runs (started_at, quota_used, quota_stopped, notes) "
+                          "VALUES ('y', 9000, 1, 'quotaExceeded')")
+        self.conn.execute("DELETE FROM video_snapshots WHERE video_id IN "
+                          "(SELECT video_id FROM videos LIMIT 10)")
+        problems = fetch.health(self.conn, now)
+        self.assertEqual(len(problems), 2)
+        self.assertIn("quota guard", problems[0])
+        self.assertIn("10 of 70 videos", problems[1])
 
 
 if __name__ == "__main__":

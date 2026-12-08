@@ -4,13 +4,26 @@
   --chip: #f5f5f4; --radius: 10px; --link: #1d4ed8; --link-soft: #e8efff;
   color-scheme: light dark;
 }
+/* Theme: Auto follows the system; the header button can force Light or Dark
+   (<html data-theme="light|dark">, saved in localStorage). The dark values are
+   written twice: once for a forced Dark, once for Auto on a dark system. */
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] {
+  --bg: #141210; --panel: #1c1917; --ink: #f5f5f4; --muted: #a8a29e; --line: #2e2a27;
+  --accent: #fb923c; --accent-soft: #3a2213; --good: #4ade80; --good-soft: #15291c;
+  --chip: #292524; --link: #7aa7ff; --link-soft: #17223a;
+  color-scheme: dark;
+}
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #141210; --panel: #1c1917; --ink: #f5f5f4; --muted: #a8a29e; --line: #2e2a27;
     --accent: #fb923c; --accent-soft: #3a2213; --good: #4ade80; --good-soft: #15291c;
     --chip: #292524; --link: #7aa7ff; --link-soft: #17223a;
   }
 }
+.theme { font: inherit; font-size: 13px; margin-left: auto; background: var(--chip); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; cursor: pointer; white-space: nowrap; }
+.theme:hover { border-color: var(--muted); }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink);
   font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
@@ -32,6 +45,14 @@ nav .n { font-size: 12px; opacity: .8; margin-left: 3px; }
 main { padding: 18px 0 48px; }
 h1 { font-size: 22px; margin: 0 0 2px; }
 .blurb { color: var(--muted); margin: 0 0 14px; max-width: 70ch; }
+.blurb[data-fold]:not(.open) { display: none; }
+/* (i) button that unfolds a description */
+button.info { display: inline-flex; align-items: center; gap: 6px; padding: 0; margin: 0; border: 0; background: none;
+  color: var(--muted); font-family: inherit; font-size: 13px; font-weight: 400; line-height: 1; cursor: pointer; vertical-align: middle; }
+button.info::before { content: "i"; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;
+  border: 1.5px solid currentColor; border-radius: 50%; font: italic 700 12px/1 Georgia, serif; }
+button.info.solo { margin: 0 0 12px; }
+button.info:hover, button.info[aria-expanded="true"] { color: var(--accent); }
 
 /* filters */
 .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
@@ -175,9 +196,15 @@ h1 { font-size: 22px; margin: 0 0 2px; }
 .lt-youtube { color: #b91c1c; border-color: #ef444488; background: #ef44441a; }
 .lt-people { color: var(--link); border-color: var(--link); background: var(--link-soft); }
 .lt-email { color: #4338ca; border-color: #6366f188; background: #6366f11a; }
+:root[data-theme="dark"] .lt-sponsor { color: #fbbf24; } :root[data-theme="dark"] .lt-affiliate { color: #c4b5fd; }
+:root[data-theme="dark"] .lt-own { color: #6ee7b7; } :root[data-theme="dark"] .lt-booking { color: #f9a8d4; }
+:root[data-theme="dark"] .lt-youtube { color: #fca5a5; } :root[data-theme="dark"] .lt-coupon { color: #67e8f9; }
+:root[data-theme="dark"] .lt-email { color: #a5b4fc; }
 @media (prefers-color-scheme: dark) {
-  .lt-sponsor { color: #fbbf24; } .lt-affiliate { color: #c4b5fd; } .lt-own { color: #6ee7b7; }
-  .lt-booking { color: #f9a8d4; } .lt-youtube { color: #fca5a5; } .lt-coupon { color: #67e8f9; } .lt-email { color: #a5b4fc; }
+  :root:not([data-theme="light"]) .lt-sponsor { color: #fbbf24; } :root:not([data-theme="light"]) .lt-affiliate { color: #c4b5fd; }
+  :root:not([data-theme="light"]) .lt-own { color: #6ee7b7; } :root:not([data-theme="light"]) .lt-booking { color: #f9a8d4; }
+  :root:not([data-theme="light"]) .lt-youtube { color: #fca5a5; } :root:not([data-theme="light"]) .lt-coupon { color: #67e8f9; }
+  :root:not([data-theme="light"]) .lt-email { color: #a5b4fc; }
 }
 .ls { font-weight: 500; }
 .tbl.lk td.line { max-width: 460px; font-size: 13px; color: var(--muted); white-space: normal; word-break: break-word; }
@@ -286,3 +313,6 @@ button.mcard:hover { border-color: var(--link); }
 .chtbl .tbl th { white-space: normal; vertical-align: bottom; }
 .chtbl .tbl td.l { min-width: 190px; }
 @media (max-width: 760px) { .chtbl { overflow: visible; } }
+.runs { margin-top: 22px; }
+.runs summary { cursor: pointer; font-weight: 600; font-size: 16px; }
+.runs .cgrid { align-items: start; margin-top: 10px; }

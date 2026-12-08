@@ -1,15 +1,16 @@
 """Fetch step of the daily pipeline (roadmap section 4).
 
 Steps B-I: sync channels with config/channels.csv (removed channels are
-deleted), refresh channel stats weekly, backfill every uploads playlist
-(resumable), check for new uploads, fetch details plus a first snapshot for new
-videos, snapshot every tracked video daily, drop videos missing 2 days in a
-row, and purge statistics older than 28 days.
+deleted), refresh channel stats and About text daily, backfill every uploads
+playlist (resumable), check for new uploads, fetch details plus a first snapshot
+for new videos, snapshot every tracked video daily, drop videos missing 2 days in
+a row, and purge statistics older than snapshot_retention_days (29).
 
 Usage:
     python scripts/fetch.py            # run (continues an unfinished backfill)
     python scripts/fetch.py --status   # print database counts, no API calls
-    python scripts/fetch.py --meta site/data/meta.json   # also write a run summary
+    python scripts/fetch.py --check    # health check after a run: exit 1 if the quota ran
+                                       # out or many videos have no snapshot today
 """
 
 from __future__ import annotations
@@ -367,25 +368,30 @@ def purge(conn: sqlite3.Connection, settings: dict) -> None:
         + ", ".join(f"{k} {v}" for k, v in counts.items()))
 
 
-def write_meta(conn: sqlite3.Connection, path: Path, settings: dict) -> None:
-    """Small run summary for the site (counts only, no per-video data)."""
-    import json
-    q = lambda sql: conn.execute(sql).fetchone()[0]
+def health(conn: sqlite3.Connection, now: datetime | None = None) -> list[str]:
+    """Problems with the latest run, for the workflow's failure alert (empty = healthy).
+
+    - the run stopped at the quota guard (YouTube quota exhausted), or
+    - more than 2% of active videos have no snapshot in the last 26 hours.
+    """
+    problems = []
     run = conn.execute("SELECT * FROM runs ORDER BY run_id DESC LIMIT 1").fetchone()
-    now_local = datetime.now(ZoneInfo(settings["timezone"]))
-    meta = {
-        "data_as_of": now_local.replace(microsecond=0).isoformat(),
-        "channels": q("SELECT COUNT(*) FROM channels WHERE active=1"),
-        "videos": q("SELECT COUNT(*) FROM videos"),
-        "videos_long": q("SELECT COUNT(*) FROM videos WHERE format='long'"),
-        "videos_short": q("SELECT COUNT(*) FROM videos WHERE format='short'"),
-        "snapshot_days": q("SELECT COUNT(DISTINCT substr(snap_time, 1, 10)) FROM video_snapshots"),
-        "quota_used": run["quota_used"] if run else None,
-        "quota_stopped": bool(run["quota_stopped"]) if run else False,
-    }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    log(f"Wrote {path}")
+    if run is None:
+        return ["no run recorded"]
+    if run["quota_stopped"]:
+        problems.append(f"run #{run['run_id']} stopped at the quota guard after {run['quota_used']} units: "
+                        f"{run['notes'] or 'quota exhausted'}")
+    now = now or datetime.now(timezone.utc)
+    since = (now - timedelta(hours=26)).isoformat().replace("+00:00", "Z")
+    active = conn.execute("""SELECT COUNT(*) FROM videos v JOIN channels c USING (channel_id)
+                             WHERE c.active=1 AND v.status='active' AND v.last_seen IS NOT NULL""").fetchone()[0]
+    fresh = conn.execute("""SELECT COUNT(DISTINCT s.video_id) FROM video_snapshots s
+                            JOIN videos v USING (video_id) JOIN channels c USING (channel_id)
+                            WHERE c.active=1 AND v.status='active' AND s.snap_time >= ?""", (since,)).fetchone()[0]
+    missing = active - fresh
+    if active and missing > 0.02 * active:
+        problems.append(f"{missing:,} of {active:,} videos have no snapshot in the last 26 hours")
+    return problems
 
 
 # -- run --------------------------------------------------------------------
@@ -423,7 +429,8 @@ def status(conn: sqlite3.Connection) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Radar fetch step")
     parser.add_argument("--status", action="store_true", help="print counts, no API calls")
-    parser.add_argument("--meta", type=Path, help="also write a run summary JSON here")
+    parser.add_argument("--check", action="store_true",
+                        help="health check of the latest run, no API calls; exit 1 on a problem")
     args = parser.parse_args()
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -433,6 +440,13 @@ def main() -> int:
     if args.status:
         status(conn)
         return 0
+    if args.check:
+        problems = health(conn)
+        for p in problems:
+            print(f"::error::{p}", flush=True)
+        if not problems:
+            log("Health check: the latest run finished and every video has a fresh snapshot.")
+        return 1 if problems else 0
 
     settings = load_settings()
     yt = YouTube(yt_mod.load_api_key(), quota_stop_at=settings["quota_stop_at"])
@@ -458,8 +472,6 @@ def main() -> int:
         log(f"Quota used this run: {yt.units} units.")
     purge(conn, settings)  # always, even after a quota stop: the 28-day limit is a policy
     status(conn)
-    if args.meta:
-        write_meta(conn, args.meta, settings)
     return 0
 
 
