@@ -451,7 +451,7 @@ async function videoDetailPage() {
     ${d && d.links && d.links.length ? `<h2 class="h2">Links in the description (${d.links.length})</h2>
       <table class="tbl lk"><thead><tr><th class="l">#</th><th class="l">Type</th><th class="l">Link</th><th class="l">Text around it</th></tr></thead><tbody>
       ${d.links.map(([pos, t, url, label, short, sub, line]) => `<tr><td class="l dim">${pos}</td><td class="l">${typeBadge(t, short)}${sub ? `<div>${subBadge(sub)}</div>` : ""}</td>
-        <td class="l">${t === "youtube" || url.startsWith("@") ? esc(label) + "<br>" : ""}${url.startsWith("@") ? "" : linkCell(url, url)}</td><td class="l line">${esc(line)}</td></tr>`).join("")}
+        <td class="l">${t === "coupon" ? `<b>${esc(label)}</b>` : `${t === "youtube" || url.startsWith("@") ? esc(label) + "<br>" : ""}${url.startsWith("@") ? "" : linkCell(url, url)}`}</td><td class="l line">${esc(line)}</td></tr>`).join("")}
       </tbody></table>` : ""}
     <p class="note">${d ? "" : "Only a summary is available for this video: detail with the chart is kept for tagged and promoted videos. "}Statistics are kept for 28 days, so there is no lifetime curve.</p>`;
 
@@ -505,16 +505,17 @@ async function videoDetailPage() {
 const LTYPES = {
   sponsor: ["Sponsors", "Sponsor", "Brands paying for the video: \u201csponsored by\u201d next to the link, a sponsor named anywhere in the description (\u201cThis video is sponsored by @opusclip\u201d), a SPONSORS heading, sponsor tracking tags. Promo wording (\u201cuse code\u201d, \u201c% off\u201d, \u201cfree trial\u201d) counts only when YouTube shows the video\u2019s paid-promotion flag; otherwise the link is an affiliate promo offer."],
   affiliate: ["Affiliate", "Affiliate", "Links that pay the creator a commission: amzn.to, ?tag= / ?ref= / ?via=, affiliate networks, \u201cgear I use\u201d, \u201caffiliate link\u201d."],
+  coupon: ["Coupons", "Coupon", "Discount and promo codes (\u201cuse code KATE20 for 20% off\u201d), one row per code and brand. The brand comes from the link next to the code, else the sponsor the description names. A code in most of a channel\u2019s videos is a standing deal; a code tied to the creator\u2019s name is usually a paid-per-sale deal."],
   own: ["Own products", "Own product", "What the creator sells: courses, communities (Skool), stores, newsletters, Patreon, their own website. A site in most of one channel's videos that no other channel uses counts as theirs."],
   booking: ["Booking & leads", "Booking", "Calls, forms and funnels: Calendly, Typeform, Google Forms, \u201cbook a call\u201d, \u201cfree training\u201d, webinars."],
   short: ["Short links", "Short link", "Every short link (bit.ly, tinyurl, geni.us \u2026), whatever its type. Short links are not followed: the words around each one decide its type, shown in the Type column. \u201cUnknown\u201d means nothing nearby says what it is: export them and ask an LLM."],
-  youtube: ["Hero videos", "YouTube", "Videos, playlists and channels linked from descriptions. A video linked from 3+ of a channel's videos is a hero video: the one it keeps pushing."],
+  youtube: ["YouTube", "YouTube", "Every YouTube link in the descriptions, grouped by kind: channels, videos, Shorts, live streams, playlists and other YouTube pages. Open a group to list its items, most used first; open one to see the videos linking it. A video linked from 3+ of a channel\u2019s videos is that channel\u2019s hero video: the one it keeps pushing."],
   people: ["People", "People", "Social profiles, pages, groups and @mentions, grouped by network and kind (Instagram profiles, Facebook groups, LinkedIn company pages, Telegram channels, @mentions …). Open a group to list its profiles, most used first; open a profile to see the videos linking it. The creator's own profiles (in most of their videos, or matching their name) are marked apart from other people: guests and collaborators."],
   other: ["Other", "Other", "Links no rule matched."],
 };
 const LSUB = { standing: ["In most videos", "In at least a quarter of this channel's descriptions: part of its footer"],
   self: ["Own profile", "The creator's own profile or channel"], other: ["Someone else", "Another person: guest, collaborator or mention"],
-  hero: ["Hero video", "Linked from 3 or more of this channel's videos"], cross: ["Other channel's video", "A video from another tracked channel"],
+  hero: ["Hero video", "Linked from 3 or more of this channel's videos"], cross: ["Other tracked channel", "A video or channel of another channel this site tracks"],
   channel: ["Channel link", "A link to a YouTube channel"],
   promo: ["Promo offer", "Promo wording (code, % off, free trial) without the video's paid-promotion flag or a named sponsor: most likely a referral or affiliate deal"],
   afftrack: ["Affiliate-tracked", "The description names this brand as the video's sponsor, and the link also carries affiliate tracking (?via=, ?ref= ...)"] };
@@ -532,13 +533,25 @@ const PERIODS = [["", "All time"], ["30", "Last 30 days"], ["90", "Last 90 days"
 const PERIOD_IDX = { 30: 0, 90: 1, 365: 2 };
 const NETS = { instagram: "Instagram", x: "X (Twitter)", tiktok: "TikTok", facebook: "Facebook", linkedin: "LinkedIn",
   threads: "Threads", telegram: "Telegram", whatsapp: "WhatsApp", discord: "Discord", snapchat: "Snapchat",
-  pinterest: "Pinterest", twitch: "Twitch", reddit: "Reddit", bluesky: "Bluesky", medium: "Medium", substack: "Substack" };
+  pinterest: "Pinterest", twitch: "Twitch", reddit: "Reddit", bluesky: "Bluesky", medium: "Medium", substack: "Substack",
+  youtube: "YouTube" };
 const KINDS = { profiles: "profiles", posts: "posts", groups: "groups", channels: "channels", companies: "company pages",
   communities: "communities", servers: "servers", newsletters: "newsletters & blogs", contacts: "contact links",
-  short: "profiles behind short links", other: "other links" };
+  short: "profiles behind short links", other: "other links", videos: "videos", shorts: "Shorts", live: "live streams",
+  playlists: "playlists" };
+// Marker columns of the groups table, per tab: [marker, column, tooltip].
+const GROUP_MARKS = {
+  people: [["self", "Own", "The creator's own (in most of their videos, or matching their name). A profile can be someone's own and a guest on another channel, so Own + Someone else can exceed the total."],
+    ["other", "Someone else", "Guests, collaborators and other people"]],
+  youtube: [["hero", "Hero videos", "Videos a channel links from 3 or more of its videos"],
+    ["self", "Own channel", "Links to the creator's own channel"],
+    ["cross", "Other tracked channel", "Videos or channels of another channel this site tracks"]],
+};
+const GROUP_NOUN = { people: "profiles, pages and mentions", youtube: "channels, videos and playlists" };
 function groupLabel(g) {
   if (g === "@:mentions") return "@mentions";
   const [net, kind] = g.split(":");
+  if (net === "youtube" && kind === "other") return "YouTube · other pages (subscribe, community, search …)";
   return `${NETS[net] || net} · ${KINDS[kind] || kind}`;
 }
 const periodName = (p) => (PERIODS.find(([k]) => k === p) || PERIODS[0])[1].toLowerCase();
@@ -613,7 +626,8 @@ async function linksPage() {
     if (state.item) return showItem(data);
     const all = objects(data);
     const subs = uniq(all.flatMap((r) => (r.subs || "").split(",")));
-    const grouped = state.tab === "people";
+    const grouped = !!GROUP_MARKS[state.tab];
+    const marks = GROUP_MARKS[state.tab] || [];
     const [h, , blurb] = LTYPES[state.tab];
     box.innerHTML = `<p class="blurb">${blurb}</p><p id="crumb"></p>
       <div class="filters"><input type="search" id="f-q" placeholder="Search ${esc(h.toLowerCase())}" value="${esc(state.q)}" aria-label="Search">
@@ -622,7 +636,7 @@ async function linksPage() {
         <button id="f-reset" type="button">Reset</button>
         <button id="dl-tab" type="button" title="Every link in this tab that passes the filters, one row per channel and URL">Download tab (.csv)</button></div>
       <div class="bar"><span id="count"></span><label>Sort by <select id="f-sort">
-        ${opt("channels", grouped && !state.group ? "Profiles / items" : "Channels", state.sort)}${opt("videos", grouped && !state.group ? "Uses" : "Videos", state.sort)}${opt("views", "Views", state.sort)}${opt("last", "Latest use", state.sort)}${opt("paid", "Declared paid promotion", state.sort)}
+        ${opt("channels", grouped && !state.group ? "Items" : "Channels", state.sort)}${opt("videos", grouped && !state.group ? "Uses" : "Videos", state.sort)}${opt("views", "Views", state.sort)}${opt("last", "Latest use", state.sort)}${opt("paid", "Declared paid promotion", state.sort)}
       </select></label></div><div id="results"></div>`;
 
     function drawGroups(list) {
@@ -630,21 +644,20 @@ async function linksPage() {
       const by = {};
       for (const r of list) {
         const key = r.group || "other:other";
-        const g = (by[key] ||= { group: key, channels: 0, self: 0, other: 0, videos: 0, views: 0, paid: 0, last: 0 });
+        const g = (by[key] ||= { group: key, channels: 0, videos: 0, views: 0, paid: 0, last: 0, m: {} });
         g.channels += 1; g.videos += r.videos; g.views += r.views; g.paid += r.paid; g.last = Math.max(g.last, r.last);
         const ss = (r.subs || "").split(",");
-        if (ss.includes("self")) g.self += 1;
-        if (ss.includes("other")) g.other += 1;
+        for (const [mk] of marks) if (ss.includes(mk)) g.m[mk] = (g.m[mk] || 0) + 1;
       }
       const k = state.sort;      // "channels" here means profiles / items, "videos" means uses
       const groups = Object.values(by).sort((a, b) => b[k] - a[k] || b.channels - a.channels || b.videos - a.videos);
       const note = filterNote(state);
-      $("#count").textContent = `${groups.length} groups · ${list.length.toLocaleString("en-IN")} profiles, pages and mentions${note ? " · " + note : ""}`;
-      $("#results").innerHTML = groups.length ? `<table class="tbl"><thead><tr><th class="l">Group</th><th>Profiles / items</th>
-          <th title="The creator's own (in most of their videos, or matching their name). A profile can be someone's own and a guest on another channel, so Own + Someone else can exceed the total.">Own</th><th title="Guests, collaborators and other people">Someone else</th>
+      $("#count").textContent = `${groups.length} groups · ${list.length.toLocaleString("en-IN")} ${GROUP_NOUN[state.tab]}${note ? " · " + note : ""}`;
+      $("#results").innerHTML = groups.length ? `<table class="tbl"><thead><tr><th class="l">Group</th><th>Items</th>
+          ${marks.map(([, col, tip]) => `<th title="${esc(tip)}">${esc(col)}</th>`).join("")}
           <th title="Videos using them, summed over the group's items">Uses</th><th title="Views of those videos, summed over the group's items">Views</th><th>Latest use</th><th title="Uses in videos where the creator declared paid promotion">Declared paid</th></tr></thead><tbody>
         ${groups.map((g) => `<tr><td class="l"><a href="#" class="grp" data-g="${esc(g.group)}"><b>${esc(groupLabel(g.group))}</b></a></td>
-          <td class="m" data-k="Items">${num(g.channels)}</td><td class="m" data-k="Own">${num(g.self)}</td><td class="m" data-k="Someone else">${num(g.other)}</td>
+          <td class="m" data-k="Items">${num(g.channels)}</td>${marks.map(([mk, col]) => `<td class="m${g.m[mk] ? "" : " blank"}" data-k="${esc(col)}">${g.m[mk] ? num(g.m[mk]) : dash()}</td>`).join("")}
           <td class="m" data-k="Uses">${num(g.videos)}</td><td class="m" data-k="Views">${num(g.views)}</td><td class="m" data-k="Latest">${g.last ? age(g.last) + " ago" : dash()}</td>
           <td class="m${g.paid ? "" : " blank"}" data-k="Paid">${g.paid ? num(g.paid) : dash()}</td></tr>`).join("")}</tbody></table>`
         : `<div class="empty">Nothing matches.</div>`;
@@ -658,7 +671,7 @@ async function linksPage() {
       const items = all.map((r) => linkItemView(r, state)).filter(Boolean);
       let list = items.filter((r) => (!q || String(r.label).toLowerCase().includes(q) || r.key.toLowerCase().includes(q)) &&
         (!state.sub || (r.subs || "").split(",").includes(state.sub)));
-      $("#crumb").innerHTML = grouped && state.group ? `<a href="#" id="to-groups">← All people groups</a> · <b>${esc(groupLabel(state.group))}</b>` : "";
+      $("#crumb").innerHTML = grouped && state.group ? `<a href="#" id="to-groups">← All groups</a> · <b>${esc(groupLabel(state.group))}</b>` : "";
       $("#to-groups")?.addEventListener("click", (e) => { e.preventDefault(); state.group = ""; state.page = 1; writeState(state, LINK_DEFAULTS); show(); });
       if (grouped && !state.group && !q) return drawGroups(list);
       if (grouped && state.group && !q) list = list.filter((r) => (r.group || "other:other") === state.group);
@@ -669,10 +682,10 @@ async function linksPage() {
       const slice = list.slice((state.page - 1) * PAGE_SIZE, state.page * PAGE_SIZE);
       const note = filterNote(state);
       $("#count").textContent = `${list.length.toLocaleString("en-IN")} of ${all.length.toLocaleString("en-IN")}${note ? " · " + note + " (counts are for these filters)" : ""}`;
-      $("#results").innerHTML = list.length ? `<table class="tbl"><thead><tr><th class="l">${state.tab === "youtube" ? "Linked video, playlist or channel" : state.tab === "people" ? "Profile or mention" : "Site"}</th>
+      $("#results").innerHTML = list.length ? `<table class="tbl"><thead><tr><th class="l">${state.tab === "youtube" ? "Linked video, playlist or channel" : state.tab === "people" ? "Profile or mention" : state.tab === "coupon" ? "Code · brand · offer" : "Site"}</th>
           <th>Channels</th><th>Videos</th><th>Views</th><th>Latest use</th><th title="Videos where the creator declared paid promotion">Declared paid</th><th class="l">Markers</th></tr></thead><tbody>
         ${slice.map((r) => `<tr><td class="l"><a href="#" class="item" data-k="${esc(r.key)}"><b>${esc(r.label)}</b></a>
-            <div class="sub">${r.urls.toLocaleString("en-IN")} distinct link${r.urls === 1 ? "" : "s"}${r.short && state.tab !== "short" ? ` · ${r.short} via short links` : ""}${q && grouped && r.group ? ` · ${esc(groupLabel(r.group))}` : ""}</div></td>
+            <div class="sub">${state.tab === "coupon" ? esc(r.subs.includes("standing") ? "Standing code in a channel's footer" : "Code in the video's own text") : `${r.urls.toLocaleString("en-IN")} distinct link${r.urls === 1 ? "" : "s"}`}${r.short && state.tab !== "short" ? ` · ${r.short} via short links` : ""}${q && grouped && r.group ? ` · ${esc(groupLabel(r.group))}` : ""}</div></td>
           <td class="m" data-k="Channels">${r.channels}</td><td class="m" data-k="Videos">${num(r.videos)}</td><td class="m" data-k="Views">${num(r.views)}</td>
           <td class="m" data-k="Latest">${r.last ? age(r.last) + " ago" : dash()}</td><td class="m${r.paid ? "" : " blank"}" data-k="Paid">${r.paid ? num(r.paid) : dash()}</td>
           <td class="l">${subBadge(r.subs || "")}</td></tr>`).join("")}</tbody></table>
@@ -721,7 +734,7 @@ async function linksPage() {
       const note = filterNote(state);
       $("#iblurb").textContent = `${list.length.toLocaleString("en-IN")} distinct links from ${nCh} channel${nCh === 1 ? "" : "s"}${note ? " · " + note : ""}. Each row is one link in one channel, with the text around it in the newest video that has it.`;
       $("#results").innerHTML = list.length ? `<table class="tbl lk"><thead><tr><th class="l">Link</th><th class="l">Text around it</th><th class="l">Channel</th><th>Videos</th><th class="l">Newest video with it</th>${state.tab === "short" ? '<th class="l">Type</th>' : ""}</tr></thead><tbody>
-        ${list.slice(0, 1000).map((r) => `<tr><td class="l">${r.url.startsWith("@") ? esc(r.url) : linkCell(r.url, r.url)}${r.sub ? `<div>${subBadge(r.sub)}</div>` : ""}</td>
+        ${list.slice(0, 1000).map((r) => `<tr><td class="l">${r.url.startsWith("@") || r.type === "coupon" ? esc(r.url) : linkCell(r.url, r.url)}${r.sub ? `<div>${subBadge(r.sub)}</div>` : ""}</td>
           <td class="l line">${r.head ? `<div class="dim">${esc(r.head)}</div>` : ""}${esc(r.line)}</td>
           <td class="l">${esc((CHANNELS[r.c] || {}).name || "")}</td><td class="m" data-k="Videos">${r.n}${r.paid ? `<div class="dim" title="Declared paid promotion">${r.paid} paid</div>` : ""}</td>
           <td class="l">${r.vid ? `<a href="${yt(r.vid)}" target="_blank" rel="noopener">${esc(r.vt)}</a><div class="sub">${age(r.p)} ago · <a class="det" href="video.html?id=${encodeURIComponent(r.vid)}" target="_blank" rel="noopener">Details ↗</a></div>` : dash()}</td>

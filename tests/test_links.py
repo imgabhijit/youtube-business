@@ -75,6 +75,34 @@ class ExtractTests(unittest.TestCase):
                      "Sponsored by the community!\n\nhttps://tool.io/?via=alpha"):
             self.assertEqual(links.extract(desc, "A", "a")[0].type, "affiliate", desc)
 
+    def test_youtube_groups(self):
+        cases = {"https://youtu.be/abcdefghijk": "youtube:videos",
+                 "https://youtube.com/shorts/abcdefghijk": "youtube:shorts",
+                 "https://youtube.com/live/abcdefghijk": "youtube:live",
+                 "https://youtube.com/playlist?list=PL1": "youtube:playlists",
+                 "https://youtube.com/@thinkmedia": "youtube:channels",
+                 "https://youtube.com/subscription_center?add_user=x": "youtube:other"}
+        for url, group in cases.items():
+            self.assertEqual(one(url).extra["group"], group, url)
+        self.assertEqual(one("https://youtube.com/subscription_center?add_user=x").key, "yt:o:subscription_center")
+
+    def test_coupons(self):
+        def codes(desc):
+            return [(l.url, l.extra["brand"], l.extra["offer"]) for l in links.extract(desc, "A", "a")
+                    if l.type == "coupon"]
+        self.assertEqual(codes("Use code kate20 for 20% off https://salesamurai.io/237"),
+                         [("KATE20", "salesamurai.io", "20% off")])
+        # The code's own line has no link: the next line in the paragraph gives the brand.
+        self.assertEqual(codes("Get 15% off with code ALI15\nhttps://huel.com/ali"), [("ALI15", "huel.com", "15% off")])
+        # An affiliate network's subdomain is the brand.
+        self.assertEqual(codes("Try Kittl (use code HAYES for 25% off): https://kittl.pxf.io/x")[0][1], "kittl")
+        # A short link: the sponsor the description names is the brand.
+        self.assertEqual(codes("Sponsored by Notion.\n\nUse code NOTION10 https://bit.ly/n")[0][1], "Notion")
+        # Programming talk and filler words are not codes.
+        for desc in ("Source code: https://github.com/a/b", "Get my VS Code setup https://x.com",
+                     "Promo code cannot be used with PayPal", "Use code below for a discount"):
+            self.assertEqual(codes(desc), [], desc)
+
     def test_heading_gives_context(self):
         found = links.extract("SPONSORS:\nhttps://brand.com\n\nhttps://other.org", "A", "a")
         self.assertEqual([l.type for l in found], ["sponsor", "other"])     # blank line ends it

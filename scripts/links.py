@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-TYPES = ["sponsor", "affiliate", "own", "booking", "short", "youtube", "people", "other"]
+TYPES = ["sponsor", "affiliate", "own", "booking", "short", "youtube", "people", "other", "coupon"]
 
 URL_RE = re.compile(r"https?://[^\s<>\"'`]+", re.I)
 TRAIL = ".,;:!?)]}>'\"*"
@@ -181,13 +181,27 @@ def youtube_key(u: str, host: str) -> tuple[str, str]:
         return f"yt:c:{seg[0].lower()}", seg[0]
     if seg and seg[0] in ("channel", "c", "user") and len(seg) > 1:
         return f"yt:c:{seg[1].lower()}", seg[1]
-    return "yt:other", "youtube.com · other links (subscribe, community, search ...)"
+    page = (seg[0].lower() if seg and seg[0] else "home")[:40]
+    return f"yt:o:{page}", f"youtube.com/{page}"
 
 
 _POST_SEG = {"p", "reel", "reels", "tv", "status", "watch", "video", "videos", "share", "posts", "post",
              "feed", "pulse", "story.php", "permalink.php", "photo", "photo.php", "photos", "comments", "s"}
 _SKIP_SEG = {"hashtag", "explore", "intent", "i", "home", "sharer", "sharer.php", "search", "events",
              "dialog", "login", "signup", "settings", "about", "help", "legal"}
+
+
+def youtube_kind(u: str, host: str, key: str) -> str:
+    """videos, shorts, live, playlists, channels or other: the YouTube tab's groups."""
+    seg = [x for x in urlsplit(u).path.split("/") if x]
+    s0 = seg[0].lower() if seg else ""
+    if key.startswith("yt:v:"):
+        return "shorts" if s0 == "shorts" else "live" if s0 == "live" else "videos"
+    if key.startswith("yt:p:"):
+        return "playlists"
+    if key.startswith("yt:c:"):
+        return "channels"
+    return "other"
 
 
 def social_key(u: str, host: str, net: str) -> tuple[str, str, str]:
@@ -306,6 +320,7 @@ def classify_url(u: str, line: str, heading: str, own_tokens: set[str]) -> Link:
     if _in(host, YT_HOSTS):
         link.type, link.why = "youtube", "youtube link"
         link.key, link.label = youtube_key(u, host)
+        link.extra["group"] = "youtube:" + youtube_kind(u, host, link.key)
         return link
     net = SOCIAL_HOSTS.get(_in(host, SOCIAL_HOSTS) or "")
     if net:
@@ -508,6 +523,141 @@ def extract(description: str, name: str | None = None, handle: str | None = None
             if was == "affiliate":
                 l.why += " · link has affiliate tracking"
                 l.extra["affiliate"] = True
+
+    # Coupon codes, each tied to the brand of the link next to it.
+    for c in coupons_in(description, out, names):
+        pos += 1
+        c.pos = pos
+        out.append(c)
+    return out
+
+
+# ---------------------------------------------------------------- coupons
+
+# "use code THINK20", "promo code: SAVE10", "DISCOUNT CODE: BLACKFRIDAY", "coupon ALPHA".
+# A bare "code" (programming channels say "source code", "VS Code") needs a word
+# saying it is a discount code, or offer words on the same line.
+COUPON_RE = re.compile(
+    r"(?P<lead>\b(?:promo(?:tional)?|discount|coupon|voucher|referral|offer)\s*code\b|\bcoupon\b|\bvoucher\b|"
+    r"\b(?:use|using|with|enter|apply|my|our)\s+(?:the\s+)?(?:code|coupon)\b|(?P<bare>\bcode\b))"
+    r"(?:\s+is)?\s*[:=\-–—]?\s*[\"'“‘«(\[]?\s*"
+    r"(?P<code>[A-Za-z0-9][A-Za-z0-9_-]{2,24})\b(?![./@]\w)", re.I)
+OFFER_RE = re.compile(
+    r"\d{1,3}(?:\.\d+)?\s?%\s?(?:off|discount)|(?:\$|₹|€|£|rs\.?\s?)\s?\d[\d,]*(?:\.\d+)?\s?off|"
+    r"\d+\s?(?:-\s?)?(?:day|week|month)s?\s(?:free|trial)|first (?:month|week) free|free trial|"
+    r"\bextra \d+\s?%?|\bsave \d+\s?%?|\bbogo\b|buy one get one", re.I)
+_CODE_STOP = {
+    "below", "above", "here", "at", "in", "for", "the", "and", "to", "on", "is", "of", "you", "your", "my", "our",
+    "this", "that", "link", "links", "checkout", "check", "will", "get", "gets", "when", "with", "provided",
+    "applied", "automatically", "auto", "from", "off", "free", "save", "extra", "mentioned", "snippets", "snippet",
+    "review", "examples", "example", "editor", "repo", "repository", "github", "source", "available", "used",
+    "required", "needed", "only", "valid", "expires", "now", "today", "it", "a", "an", "or", "by", "as", "be",
+    "if", "no", "not", "any", "all", "can", "also", "and", "plus", "into", "upon", "via", "during", "us",
+    "dm", "comment", "description", "video", "pinned", "page", "website", "site", "app", "bio", "first", "first-time",
+    "new", "new-users", "users", "customers", "discount", "coupon", "promo", "code", "codes", "voucher", "offer",
+    "deal", "deals", "percent", "special", "exclusive", "limited", "time", "month", "months", "year", "plan",
+    "plans", "annual", "monthly", "subscription", "purchase", "order", "orders", "cart", "sign", "signup",
+}
+
+
+_CODE_STOP |= {"cannot", "can't", "cant", "must", "may", "might", "should", "works", "won't", "doesn't",
+               "does", "has", "was", "were", "are", "gives", "saves", "unlocks", "expired", "stack", "stacks"}
+
+
+def _flat(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def _brand_key(link: Link) -> tuple[str, str]:
+    """(key, label) for the brand a coupon belongs to, from the link it sits with.
+
+    The key is the site name in letters and digits only ("1of10" for 1of10.com),
+    so a code tied to the site and one tied to a sponsor name "1OF10" meet.
+    On an affiliate network's subdomain (kittl.pxf.io) the brand is the subdomain.
+    """
+    parts = link.host.split(".")
+    base = ".".join(parts[-2:]) if len(parts) >= 2 else link.host
+    if base in AFFILIATE_HOSTS and len(parts) >= 3:
+        return _flat(parts[-3]), parts[-3]
+    return _flat(parts[-2] if len(parts) >= 2 else link.host), base
+
+
+def coupons_in(description: str, links_out: list[Link], names: list) -> list[Link]:
+    """Coupon codes in a description, each tied to a brand.
+
+    The brand is the link on the code's own line; else the nearest link in the
+    same paragraph (the next line first); else the sponsor the description
+    names; else unknown. Short links give their host only when nothing better
+    is there: a sponsor name beats "bit.ly".
+    """
+    by_line: dict[int, list[Link]] = {}
+    lines = (description or "").splitlines()
+    para_of: list[int] = []
+    para = 0
+    for i, raw in enumerate(lines):
+        if not raw.strip():
+            para += 1
+        para_of.append(para)
+    # Map each link back to the line it came from.
+    li = 0
+    for l in links_out:
+        if l.host == "@":
+            continue
+        while li < len(lines) and l.url not in lines[li]:
+            li += 1
+        if li >= len(lines):
+            break
+        by_line.setdefault(li, []).append(l)
+    sponsor = names[0][0] if names else ""
+    out: list[Link] = []
+    seen: set[str] = set()
+    heading = ""
+    for i, raw in enumerate(lines):
+        line = raw.strip()
+        if not line:
+            heading = ""
+            continue
+        if not URL_RE.search(line) and _is_heading(line):
+            heading = line[:80]
+        text = URL_RE.sub(" ", line)
+        offer_line = OFFER_RE.search(text) or OFFER_RE.search(heading)
+        for m in COUPON_RE.finditer(text):
+            code = m.group("code")
+            if code.lower() in _CODE_STOP or code.isdigit() and len(code) < 4:
+                continue
+            caps = code.isupper() and any(c.isalpha() for c in code)
+            if m.group("bare") and not (offer_line or caps and (m.group("bare") == "CODE" or
+                                        re.search(r"discount|coupon|promo|off\b|save", text, re.I))):
+                continue
+            code = code.upper()
+            if code in seen:
+                continue
+            seen.add(code)
+            near = [x for x in by_line.get(i, []) if x.type not in ("people", "youtube")]
+            if not near:
+                for d in (1, -1, 2, -2, 3, -3):
+                    j = i + d
+                    if 0 <= j < len(lines) and para_of[j] == para_of[i]:
+                        near = [x for x in by_line.get(j, []) if x.type not in ("people", "youtube")]
+                        if near:
+                            break
+            link = near[0] if near else None
+            if link is not None and not link.short:
+                bkey, blabel = _brand_key(link)
+            elif sponsor:
+                bkey, blabel = _flat(sponsor), sponsor
+            elif link is not None:
+                bkey, blabel = _flat(link.host), link.host
+            else:
+                bkey, blabel = "", "brand unknown"
+            offer = offer_line.group(0) if offer_line else ""
+            ctx = line if len(line) <= LINE_MAX else line[:LINE_MAX] + "…"
+            why = f"code with a {link.type} link" if link is not None else \
+                ("code; sponsor named in the description" if sponsor else "code, no link nearby")
+            out.append(Link(pos=0, url=code, host=bkey or "?", key=f"coupon:{code}:{bkey}",
+                            label=f"{code} · {blabel}" + (f" · {offer}" if offer else ""), type="coupon", why=why, line=ctx, heading=heading,
+                            extra={"offer": offer, "link_type": link.type if link is not None else "",
+                                   "brand": blabel}))
     return out
 
 
@@ -610,10 +760,10 @@ def analyse(videos, detail_ids: set[str] | None = None) -> dict:
             g["sub"] = "self" if mine else "other"
         elif typ == "youtube":
             if key.startswith("yt:c:"):
-                g["sub"] = "self" if key[5:].lstrip("@") == handles.get(cid) else "channel"
+                g["sub"] = "self" if key[5:].lstrip("@") in (handles.get(cid), cid.lower()) else "channel"
             elif key.startswith("yt:v:") and n >= HERO_MIN:
                 g["sub"] = "hero"
-        elif standing and typ in ("own", "affiliate", "booking", "short"):
+        elif standing and typ in ("own", "affiliate", "booking", "short", "coupon"):
             g["sub"] = "standing"
         if typ == "sponsor" and g.get("aff"):
             g["sub"] = "afftrack"      # a sponsor's link that also carries affiliate tracking
@@ -639,7 +789,7 @@ WINDOWS = (30, 90, 365)    # days: the Links page's period filter
 
 
 def write_site(result: dict, out: Path, ch_index: dict, video_owner: dict, titles: dict,
-               write, now: float | None = None) -> dict:
+               write, now: float | None = None, channels: dict | None = None) -> dict:
     """links/<type>.json (items) and links/<type>-<n>.json (rows, loaded on click).
 
     Rows and items carry `w`: their counts for videos published in the last
@@ -648,6 +798,13 @@ def write_site(result: dict, out: Path, ch_index: dict, video_owner: dict, title
     import shutil
     import time
     now = now or time.time()
+    # Tracked channels by lower-case id and handle: a channel link shows the
+    # channel's name, and a link to another tracked channel is marked.
+    tracked: dict[str, tuple[str, str]] = {}
+    for c_id, (c_name, c_handle) in (channels or {}).items():
+        tracked[c_id.lower()] = (c_id, c_name)
+        if c_handle:
+            tracked["@" + c_handle.lstrip("@").lower()] = (c_id, c_name)
     cut = [now - d * 86400 for d in WINDOWS]
     ldir = out / "links"
     if ldir.exists():
@@ -663,6 +820,8 @@ def write_site(result: dict, out: Path, ch_index: dict, video_owner: dict, title
             owner = video_owner.get(key[5:])
             if owner and owner != cid and sub != "hero":
                 sub = "cross"
+        if t == "youtube" and key.startswith("yt:c:") and key[5:] in tracked:
+            sub = "self" if tracked[key[5:]][0] == cid else "cross"
         row = [key, ch_index[cid], url, g["line"], g["heading"], len(g["vids"]), g["views"],
                g["paid"], g["last"][0], g["last"][1], g["last"][2], g["why"], int(g["short"]), sub, t,
                [[sum(1 for p, _, _ in g["vp"].values() if p >= c),
@@ -713,7 +872,9 @@ def write_site(result: dict, out: Path, ch_index: dict, video_owner: dict, title
             label = rows[0][1]["label"] if t != "short" else key
             if key.startswith("yt:v:") and titles.get(key[5:]):
                 label = titles[key[5:]]
-            group = rows[0][1]["group"] if t == "people" else ""
+            if key.startswith("yt:c:") and key[5:] in tracked:
+                label = f"{tracked[key[5:]][1]} ({rows[0][1]['label']})"
+            group = rows[0][1]["group"] if t in ("people", "youtube") else ""
             item_rows.append([key, label, sum(e[2] for e in cs), len(cs), sum(e[3] for e in cs),
                               max(e[1] for e in cs), sum(e[4] for e in cs), sum(r[12] for r, _ in rows),
                               ",".join(subs), b, len(rows), group, cs])

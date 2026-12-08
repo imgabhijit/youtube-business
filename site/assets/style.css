@@ -171,11 +171,12 @@ h1 { font-size: 22px; margin: 0 0 2px; }
 .lt-own { color: #047857; border-color: #10b98188; background: #10b9811a; }
 .lt-booking { color: #be185d; border-color: #ec489988; background: #ec48991a; }
 .lt-short { color: var(--muted); border-style: dashed; }
+.lt-coupon { color: #0e7490; border-color: #06b6d488; background: #06b6d41a; }
 .lt-youtube { color: #b91c1c; border-color: #ef444488; background: #ef44441a; }
 .lt-people { color: var(--link); border-color: var(--link); background: var(--link-soft); }
 @media (prefers-color-scheme: dark) {
   .lt-sponsor { color: #fbbf24; } .lt-affiliate { color: #c4b5fd; } .lt-own { color: #6ee7b7; }
-  .lt-booking { color: #f9a8d4; } .lt-youtube { color: #fca5a5; }
+  .lt-booking { color: #f9a8d4; } .lt-youtube { color: #fca5a5; } .lt-coupon { color: #67e8f9; }
 }
 .ls { font-weight: 500; }
 .tbl.lk td.line { max-width: 460px; font-size: 13px; color: var(--muted); white-space: normal; word-break: break-word; }

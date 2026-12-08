@@ -228,7 +228,7 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
     video_owner = dict(conn.execute("SELECT video_id, channel_id FROM videos"))
     titles = {vid: r[2] for vid, r in by_id.items()}
     link_out = links_mod.write_site(analysis, out, ch_index, video_owner, titles, write,
-                                  now=now.timestamp())
+                                  now=now.timestamp(), channels=ch_meta)
     sizes.update(link_out["sizes"])
 
     def video_links(vid: str) -> list:

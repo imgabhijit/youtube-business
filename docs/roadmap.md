@@ -718,11 +718,12 @@ flowchart TD
 |---|---|
 | Affiliate | `amzn.to`, `geni.us`, Amazon `tag=`, `?ref=`, `?via=`, `/aff/`, `/go/`, `impact.com`, `partnerstack`, `shareasale`, `awin1`, "affiliate link", "I earn a commission", "gear I use" nearby |
 | Sponsor | "sponsored by" (whole word) on the link's line or heading; a sponsor named anywhere in the description ("This video is sponsored by @opusclip" claims opus.pro, even with `?via=` tracking, marked "Affiliate-tracked"); sponsor `utm_` parameters. Promo wording alone ("use code", "% off", "free trial") counts only when the video declares paid promotion and the link is not in the channel's footer; otherwise it is Affiliate, marked "Promo offer" |
+| Coupon | "use code KATE20", "promo code: X", "DISCOUNT CODE: X", "coupon X" (a bare "code" needs offer words, so "source code" and "VS Code" are skipped). One row per code and brand: the brand is the link on the code's line, else the nearest link in its paragraph, else the named sponsor; on an affiliate network's subdomain (kittl.pxf.io) the subdomain. The offer ("20% off", "30 days free") is kept with it |
 | Own product | `stan.store`, `gumroad`, `kajabi`, `skool.com`, `teachable`, `thinkific`, `podia`, `beacons`, the creator's own domain (matched with the channel's About link) |
 | Booking or lead | `calendly`, `cal.com`, `typeform`, `forms.gle`, "book a call", "free training", "webinar" |
 | Short link | bit.ly, tinyurl, goo.gl, linktr.ee, geni.us, amzn.to … Typed by the words around it when they say something; otherwise "unknown". Every short link is also listed in the Short links tab |
 | People | Instagram, X, LinkedIn, TikTok, Facebook, Threads, Telegram, WhatsApp, Discord, Reddit … and @mentions, grouped by network and kind (profiles, posts, groups, channels, company pages, communities, servers, newsletters); each the creator's own or someone else |
-| YouTube (hero videos) | Other videos, playlists, channels; hero video when linked from 3+ of a channel's videos; another tracked channel's video is marked |
+| YouTube | Grouped by kind: channels, videos, Shorts, live streams, playlists, other YouTube pages (subscribe, search …). A video linked from 3+ of a channel's videos is its hero video. Channel links are matched to the tracked channels by id and handle: shown by name, marked as the creator's own or as another tracked channel |
 | Other | Anything unmatched |
 
 ### Notes
