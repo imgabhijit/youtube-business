@@ -119,7 +119,34 @@ class ExtractTests(unittest.TestCase):
 
     def test_mentions_not_emails(self):
         found = links.extract("Thanks @JaneDoe and mail me at me@example.com", "A", "a")
-        self.assertEqual([l.url for l in found], ["@janedoe"])
+        self.assertEqual([(l.type, l.url) for l in found],
+                         [("people", "@janedoe"), ("email", "mailto:me@example.com")])
+
+    def test_emails(self):
+        found = links.extract("For business inquiries: Alpha.Biz@gmail.com\n"
+                              "Or hello [at] beta-site [dot] com, nate (at) gowallaby.com\n"
+                              "Bluesky (AT) protocol. Logo: img@2x.png", "Alpha", "alpha")
+        self.assertEqual([l.label for l in found],
+                         ["alpha.biz@gmail.com", "hello@beta-site.com", "nate@gowallaby.com"])
+        self.assertTrue(found[0].extra["biz"])
+        self.assertEqual(links.emails_in("mail yolissa@yolissahair.comthanks or me@x.company"),
+                         ["yolissa@yolissahair.com", "me@x.company"])
+        self.assertFalse(found[1].extra["biz"])
+
+    def test_email_own_or_other(self):
+        res = links.analyse([(f"v{i}", "C1", "Alpha Creator", "alphatv",
+                              "Business: alphacreator@gmail.com\nGuest: sam@guestco.com" if i == 0
+                              else "Business: alphacreator@gmail.com", 10, i, False, "t") for i in range(2)])
+        subs = {k[1]: g["sub"] for k, g in res["occ"].items() if k[0] == "email"}
+        self.assertEqual(subs, {"email:alphacreator@gmail.com": "self,biz", "email:sam@guestco.com": "other"})
+
+    def test_whatsapp_numbers(self):
+        found = links.extract("WhatsApp: +91 98765 43210\nhttps://wa.me/919212309998\n"
+                              "https://api.whatsapp.com/send?phone=918888877777&text=hi\n"
+                              "Call 98765 43210 for nothing", "A", "a")
+        self.assertEqual([l.key for l in found], ["s:whatsapp:contacts:919876543210",
+                                                  "s:whatsapp:contacts:919212309998",
+                                                  "s:whatsapp:contacts:918888877777"])
 
     def test_order_trailing_punctuation_and_duplicates(self):
         found = links.extract("See (https://a.com/x). And https://b.com/y, then https://a.com/x", "A", "a")

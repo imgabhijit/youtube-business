@@ -451,8 +451,8 @@ Backup path: if the site JSON isn't enough (for example a full 28-day history of
 
 ```yaml
 timezone: Asia/Kolkata
-snapshot_retention_days: 28
-channel_refresh_days: 7
+snapshot_retention_days: 29
+channel_refresh_days: 1
 short_max_seconds: 180
 quota_stop_at: 9000
 
@@ -738,3 +738,26 @@ flowchart TD
 - **Promoted, by type:** affiliate vs sponsor vs own product.
 - **Sponsor leaderboard:** brands sponsoring the most videos in the niche, with channel count and total 7-day gain of those videos.
 - **Offer map:** what each channel sells (course, community, coaching, tools) from its own-product links.
+
+## 18. Channelytics (channel.html)
+
+One page per channel, opened from the Channels list or any channel name: `channel.html?id=<channel id>`.
+Data: `site/data/channels/<id>.json`, written by `scripts/channelytics.py` during the site build.
+
+| Tab | Contents |
+|---|---|
+| Overview | Header (name, handle, niche, language, country, join date, subscribers, total views, videos); About text (first 300 characters, "more" for the rest); views gained in 24 h, 7 d and 28 d with the change against the window before; average per day; subscriber change in 7 days; content and frequency; uploads per month (24 months); the 5 videos that drove the most views; money-at-a-glance cards |
+| Promotions | One row per brand or link (sponsor, affiliate, own product, booking, short link). Coupon codes join the row of their brand (same site name); a code with no brand row stays a coupon row. Filters: type, period, "new only" (first seen in the period), sort, search; CSV. Click a row for its videos and the line each link sits on |
+| Their links | Standing links (in 25%+ of the channel's descriptions, 3+ videos), grouped: socials, YouTube, website and own products, booking, standing deals |
+| Videos | Every tracked video with views gained in 24 h and 7 d, tag, promotion types; filters for format and promotion |
+| Promoted videos | Videos with YouTube's paid-promotion flag, with what each description promotes (sponsors first, with codes) |
+
+A **Contact** strip under the About text shows the channel's own emails and WhatsApp numbers (else the ones found, marked "Someone else"); Their links lists every email and WhatsApp number with its share of videos. The Channels list shows each channel's own email under its name.
+
+**Views gained (estimate).** The sum of every tracked video's view change between the snapshot of the latest local day and the one N days before. A video with no snapshot on the first day counts all its views if it was published that day or later. A window needs a snapshot from its first day: until then it shows how many more days it needs. Retention is 29 days (under YouTube's 30-day limit), so the 28-day window exists from day 29. The page carries a disclaimer: private and deleted videos are not counted and snapshot times vary by a few hours.
+
+**About text.** `channels.description` and `channels.published_at` (schema v3) come from the `snippet` of the channels.list call already made for statistics, now refreshed daily (`channel_refresh_days: 1`, about 3 units a day). A channel without About text yet is refreshed on the next run whatever the date. The About-page links are not available from the API; the Their links tab is the closest match.
+
+**Short links.** A sponsor's short links get a row each (each is a different deal); affiliate short links (gear lists, thousands on some channels) stay grouped by host.
+
+**Emails and WhatsApp (link analysis).** `links.py` type `email`: addresses in the text, also hidden forms ("name [at] site [dot] com", "name (at) site.com"); a run-on address ("site.comthanks") is cut back to a common TLD. Markers: Own (in most of the channel's videos, or matching its name), Someone else, Business inquiries (business, collab, sponsor, booking wording on the line or its heading). A line holding an email is never a heading. WhatsApp: wa.me and api.whatsapp.com/send?phone= links, and a phone number on a line saying WhatsApp, each number its own People item (`s:whatsapp:contacts:<number>`). The Links page has an Emails tab.

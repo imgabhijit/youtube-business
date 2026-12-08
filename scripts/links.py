@@ -13,7 +13,11 @@ Types:
     booking    calendly, typeform, "book a call", "free training", "webinar"
     short      a short link with nothing around it saying what it is
     youtube    links to videos, playlists and channels (hero videos)
-    people     social profiles and @mentions (the creator's own, or someone else's)
+    people     social profiles and @mentions (the creator's own, or someone else's),
+               and WhatsApp numbers (wa.me links, or a number on a line saying WhatsApp)
+    email      email addresses in the text, also written "name [at] site [dot] com"
+               (the creator's own, or someone else's; marked when the line is about
+               business inquiries)
     other      anything unmatched
 
 How often a link repeats inside one channel matters: a link in most of a
@@ -30,7 +34,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-TYPES = ["sponsor", "affiliate", "own", "booking", "short", "youtube", "people", "other", "coupon"]
+TYPES = ["sponsor", "affiliate", "own", "booking", "short", "youtube", "people", "other", "coupon", "email"]
+
+# Emails in plain text: name@site.com, and the hidden forms "name [at] site [dot] com",
+# "name (at) site.com". URLs are removed from the line first (?email= parameters).
+EMAIL_RE = re.compile(r"(?<![\w.+-])([A-Za-z0-9][A-Za-z0-9._%+-]{0,63})@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24})\b")
+EMAIL_HIDDEN_RE = re.compile(
+    r"(?<![\w.+-])([A-Za-z0-9][A-Za-z0-9._%+-]{0,63})\s*[\[({<]\s*at\s*[\])}>]\s*"
+    r"([A-Za-z0-9-]+(?:(?:\s*[\[({<]\s*dot\s*[\])}>]\s*|\.)[A-Za-z0-9-]+)*"
+    r"(?:\s*[\[({<]\s*dot\s*[\])}>]\s*|\.)[A-Za-z]{2,24})\b", re.I)
+EMAIL_BIZ = re.compile(r"business|inquir|enquir|collab|sponsor|partner|brand|booking|press|media kit|"
+                       r"work with|advertis|promotion|deals?\b|management|manager|agent", re.I)
+WA_WORDS = re.compile(r"whats\s?app|\bwa\b", re.I)
+PHONE_RE = re.compile(r"(?<![\w+])\+?\d[\d ().-]{8,17}\d(?!\w)")
 
 URL_RE = re.compile(r"https?://[^\s<>\"'`]+", re.I)
 TRAIL = ".,;:!?)]}>'\"*"
@@ -241,7 +257,11 @@ def social_key(u: str, host: str, net: str) -> tuple[str, str, str]:
             return item("groups", seg[0], f"whatsapp group {seg[0]}")
         if s0 == "channel" and len(seg) > 1:
             return item("channels", seg[1], f"whatsapp channel {seg[1]}")
-        return item("contacts", "")       # phone numbers are not grouped one by one
+        # wa.me/919876543210, api.whatsapp.com/send?phone=919876543210: one item per number.
+        num = re.sub(r"\D", "", (q.get("phone") or [s0])[0]) if (q.get("phone") or s0) else ""
+        if 8 <= len(num) <= 15:
+            return item("contacts", num, f"WhatsApp +{num}")
+        return item("contacts", "")
     if net == "telegram":
         if s0.startswith("+") or s0 == "joinchat":
             code = seg[1] if s0 == "joinchat" and len(seg) > 1 else s0.lstrip("+")
@@ -481,7 +501,7 @@ def extract(description: str, name: str | None = None, handle: str | None = None
             heading = ""
             continue
         urls = [clean_url(m) for m in URL_RE.findall(line)]
-        if not urls and _is_heading(line):
+        if not urls and _is_heading(line) and "@" not in line:     # "Business: me@x.com" is no heading
             heading = line[:80]
         ctx = line if len(line) <= LINE_MAX else line[:LINE_MAX] + "…"
         for u in urls:
@@ -503,6 +523,28 @@ def extract(description: str, name: str | None = None, handle: str | None = None
             out.append(Link(pos=pos, url="@" + name_, host="@", key=key, label="@" + name_,
                             type="people", why="@mention", line=ctx, heading=heading,
                             extra={"group": "@:mentions"}))
+        for addr in emails_in(text):
+            key = f"email:{addr}"
+            if key in seen:
+                continue
+            seen.add(key)
+            pos += 1
+            biz = bool(EMAIL_BIZ.search(line) or EMAIL_BIZ.search(heading))
+            out.append(Link(pos=pos, url="mailto:" + addr, host=addr.split("@")[1], key=key, label=addr,
+                            type="email", why="email address" + (", business wording" if biz else ""),
+                            line=ctx, heading=heading, extra={"biz": biz}))
+        if WA_WORDS.search(line):
+            for m in PHONE_RE.finditer(text):
+                num = re.sub(r"\D", "", m.group(0))
+                key = f"s:whatsapp:contacts:{num}"
+                if not 10 <= len(num) <= 15 or key in seen:
+                    continue
+                seen.add(key)
+                pos += 1
+                out.append(Link(pos=pos, url=f"https://wa.me/{num}", host="wa.me", key=key,
+                                label=f"WhatsApp +{num}", type="people",
+                                why="phone number on a line about WhatsApp", line=ctx, heading=heading,
+                                extra={"group": "whatsapp:contacts"}))
 
     # A sponsor named anywhere in the description claims its links, even ones
     # that carry affiliate tracking (?via=, ?ref= ...): a paid sponsor often
@@ -530,6 +572,35 @@ def extract(description: str, name: str | None = None, handle: str | None = None
         c.pos = pos
         out.append(c)
     return out
+
+
+def emails_in(text: str) -> list[str]:
+    """Email addresses in a line of text (URLs already removed), lower-case, in order."""
+    out = []
+    for m in EMAIL_RE.finditer(text):
+        out.append(f"{m.group(1)}@{m.group(2)}".lower().rstrip("."))
+    for m in EMAIL_HIDDEN_RE.finditer(text):
+        dom = re.sub(r"\s*[\[({<]\s*dot\s*[\])}>]\s*", ".", m.group(2), flags=re.I)
+        out.append(f"{m.group(1)}@{dom}".lower())
+    return [a for a in dict.fromkeys(_fix_tld(a) for a in out)
+            if "." in a.split("@")[1] and not a.endswith((".png", ".jpg", ".gif"))]
+
+
+_COMMON_TLDS = ("com", "net", "org", "info", "co", "io", "in", "me", "biz", "tv", "us", "uk")
+_LONG_TLDS = {"company", "academy", "agency", "digital", "network", "marketing", "consulting", "solutions",
+              "services", "systems", "community", "business", "finance", "education", "training", "coaching",
+              "studio", "media", "online", "website", "photography", "productions", "management", "partners"}
+
+
+def _fix_tld(addr: str) -> str:
+    """"me@site.comthanks" (no space before the next word) -> "me@site.com". A long
+    last label that starts with a common TLD is cut back to it."""
+    head, _, tld = addr.rpartition(".")
+    if len(tld) > 6 and tld not in _LONG_TLDS:
+        for t in sorted(_COMMON_TLDS, key=len, reverse=True):
+            if tld.startswith(t):
+                return f"{head}.{t}"
+    return addr
 
 
 # ---------------------------------------------------------------- coupons
@@ -668,6 +739,7 @@ STANDING_MIN = 3          # ... and at least this many videos: part of the chann
 HERO_MIN = 3              # a YouTube video linked from this many of a channel's videos is a hero video
 BEST_ORDER = ["sponsor", "affiliate", "short", "booking", "own", "other"]
 BUCKET_BYTES = 250_000
+VL_TYPES = {"sponsor", "affiliate", "own", "booking", "coupon"}
 
 
 def promo_only(l: Link, paid) -> None:
@@ -721,12 +793,15 @@ def analyse(videos, detail_ids: set[str] | None = None) -> dict:
                                "paid": 0, "last": (-1, "", ""), "pos": l.pos,
                                "aff": bool(l.extra.get("affiliate")), "group": l.extra.get("group", ""),
                                "promo": bool(l.extra.get("promo")),
-                               "vp": {}}
+                               "vp": {}, "vl": {}, "biz": False}
+            g["biz"] = g["biz"] or bool(l.extra.get("biz"))
             if vid not in g["vids"]:
                 g["vids"].add(vid)
                 g["views"] += views or 0
                 g["paid"] += 1 if paid else 0
                 g["vp"][vid] = (pub or 0, views or 0, 1 if paid else 0)
+                if l.type in VL_TYPES or l.short:     # each video's line, for Channelytics
+                    g["vl"][vid] = l.line
                 if (pub or 0) > g["last"][0]:
                     g["last"] = (pub or 0, vid, title or "")
                     g["line"], g["heading"] = l.line, l.heading
@@ -758,6 +833,12 @@ def analyse(videos, detail_ids: set[str] | None = None) -> dict:
             mine = standing or handle == handles.get(cid) or \
                 any(len(t) >= 4 and (t in flat or (len(flat) >= 5 and flat in t)) for t in tokens.get(cid, ()))
             g["sub"] = "self" if mine else "other"
+        elif typ == "email":
+            local, _, domain = key[6:].partition("@")
+            flats = [re.sub(r"[^a-z0-9]", "", x) for x in (local, domain.rsplit(".", 1)[0])]
+            mine = standing or any(len(t) >= 4 and any(t in f or (len(f) >= 5 and f in t) for f in flats)
+                                   for t in tokens.get(cid, ()))
+            g["sub"] = ",".join(["self" if mine else "other"] + (["biz"] if g["biz"] else []))
         elif typ == "youtube":
             if key.startswith("yt:c:"):
                 g["sub"] = "self" if key[5:].lstrip("@") in (handles.get(cid), cid.lower()) else "channel"

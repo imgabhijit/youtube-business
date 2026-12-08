@@ -87,10 +87,13 @@ def sync_channels(conn: sqlite3.Connection) -> int:
 
 
 def refresh_channel_stats(conn: sqlite3.Connection, yt: YouTube, settings: dict) -> int:
-    """channels.list for every active channel, if the last refresh is due (weekly)."""
+    """channels.list for every active channel, if the last refresh is due (daily), or a
+    channel has no About text yet (the first run after the v3 migration, a new channel)."""
     last = conn.execute("SELECT MAX(snap_date) FROM channel_snapshots").fetchone()[0]
     today = local_date(settings)
-    if last:
+    no_about = conn.execute(
+        "SELECT COUNT(*) FROM channels WHERE active=1 AND description IS NULL").fetchone()[0]
+    if last and not no_about:
         age = (datetime.fromisoformat(today) - datetime.fromisoformat(last)).days
         if age < settings["channel_refresh_days"]:
             log(f"Channel stats: fresh (last {last}), skipped.")
@@ -101,9 +104,11 @@ def refresh_channel_stats(conn: sqlite3.Connection, yt: YouTube, settings: dict)
         sn, st = it.get("snippet", {}), it.get("statistics", {})
         uploads = it.get("contentDetails", {}).get("relatedPlaylists", {}).get("uploads")
         conn.execute("""UPDATE channels SET thumbnail_url=?,
-                        uploads_playlist_id=COALESCE(?, uploads_playlist_id)
+                        uploads_playlist_id=COALESCE(?, uploads_playlist_id),
+                        description=?, published_at=COALESCE(?, published_at)
                         WHERE channel_id=?""",
-                     (yt_mod.best_thumbnail(sn.get("thumbnails")), uploads, it["id"]))
+                     (yt_mod.best_thumbnail(sn.get("thumbnails")), uploads,
+                      sn.get("description") or "", sn.get("publishedAt"), it["id"]))
         conn.execute("""INSERT OR REPLACE INTO channel_snapshots
                         (channel_id, snap_date, subscribers, video_count, view_count)
                         VALUES (?, ?, ?, ?, ?)""",

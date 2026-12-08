@@ -2,7 +2,8 @@
 
 Files (each list is {"cols": [...], "rows": [[...], ...]} to keep them small):
     meta.json              run time, quota, counts, thresholds for near-misses
-    channels.json          all channels with stats and tag counts
+    channels.json          all channels with stats, tag counts and Channelytics summary
+    channels/<id>.json     Channelytics: one file per channel (scripts/channelytics.py)
     trending.json          videos tagged trending today
     rising.json            videos tagged rising today
     evergreen.json         videos tagged evergreen today (+ weeks tagged of 4)
@@ -35,6 +36,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import channelytics
 import db
 import links as links_mod
 from fetch import ROOT, load_settings, log
@@ -201,7 +203,7 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
         ch_rows.append([cid, name, handle, niche, lang, country, thumb, subs, subs_7d, vcount,
                         uploads_30 or 0, epoch(last_up), tc.get("T", 0), tc.get("R", 0),
                         tc.get("E", 0), tc.get("S", 0), promoted or 0])
-    sizes["channels.json"] = write(out, "channels.json", {"cols": ch_cols, "rows": ch_rows})
+    # channels.json is written after the link analysis: it carries Channelytics columns.
 
     # -- promoted (Phase 4b) and description links (Phase 4c) ---------------------
     # Videos whose creator ticked "includes paid promotion". Their link is the one
@@ -230,6 +232,15 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
     link_out = links_mod.write_site(analysis, out, ch_index, video_owner, titles, write,
                                   now=now.timestamp(), channels=ch_meta)
     sizes.update(link_out["sizes"])
+
+    # -- Channelytics: channels/<id>.json, and its summary columns in channels.json --
+    cx = channelytics.build(conn, out, write, tz=tz, channel_rows=channel_rows, videos=videos,
+                            latest_views=latest_views, analysis=analysis, top_tag=top_tag)
+    sizes[f"channels/*.json ({len(ch_rows)} files)"] = cx["size"]
+    extra = ["joined", "v1", "v7", "v28", "sp90", "sp_last", "email"]
+    for row in ch_rows:
+        row.extend(cx["summary"][row[0]][k] for k in extra)
+    sizes["channels.json"] = write(out, "channels.json", {"cols": ch_cols + extra, "rows": ch_rows})
 
     def video_links(vid: str) -> list:
         groups = analysis["per_video"].get(vid, [])

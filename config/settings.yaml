@@ -1,7 +1,7 @@
 # All thresholds for the radar (docs/roadmap.md, section 11).
 timezone: Asia/Kolkata
-snapshot_retention_days: 28
-channel_refresh_days: 7
+snapshot_retention_days: 29   # under YouTube's 30-day limit; a 28-day window needs the day-28 snapshot
+channel_refresh_days: 1      # daily: subscriber change and About text stay current
 # Skip a video snapshotted less than this many hours ago (same-day reruns cost nothing).
 snapshot_min_hours: 20
 short_max_seconds: 180

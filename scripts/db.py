@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB = ROOT / "data" / "radar.sqlite"
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def pack_text(text: str | None) -> bytes | None:
@@ -39,7 +39,9 @@ CREATE TABLE IF NOT EXISTS channels (
     country             TEXT,
     uploads_playlist_id TEXT,
     thumbnail_url       TEXT,
-    active              INTEGER NOT NULL DEFAULT 1
+    active              INTEGER NOT NULL DEFAULT 1,
+    description         TEXT,                -- the channel's About text ('' if empty)
+    published_at        TEXT                 -- when the channel was created (ISO 8601 UTC)
 );
 
 CREATE TABLE IF NOT EXISTS channel_snapshots (
@@ -142,15 +144,22 @@ def migrate(conn: sqlite3.Connection) -> None:
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version < 1:
         conn.executescript(SCHEMA)
-    elif version < 2:
-        # v2: descriptions stored compressed. Convert existing plain-text rows.
-        rows = conn.execute("SELECT video_id, description FROM videos "
-                            "WHERE typeof(description) = 'text'").fetchall()
-        conn.executemany("UPDATE videos SET description=? WHERE video_id=?",
-                         [(pack_text(d), v) for v, d in rows])
-        conn.commit()
-        if rows:
-            print(f"Migrated {len(rows)} descriptions to compressed storage.", flush=True)
+    else:
+        if version < 2:
+            # v2: descriptions stored compressed. Convert existing plain-text rows.
+            rows = conn.execute("SELECT video_id, description FROM videos "
+                                "WHERE typeof(description) = 'text'").fetchall()
+            conn.executemany("UPDATE videos SET description=? WHERE video_id=?",
+                             [(pack_text(d), v) for v, d in rows])
+            conn.commit()
+            if rows:
+                print(f"Migrated {len(rows)} descriptions to compressed storage.", flush=True)
+        if version < 3:
+            # v3: the channel's About text and creation date (Channelytics).
+            have = {r[1] for r in conn.execute("PRAGMA table_info(channels)")}
+            for col in ("description", "published_at"):
+                if col not in have:
+                    conn.execute(f"ALTER TABLE channels ADD COLUMN {col} TEXT")
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
 

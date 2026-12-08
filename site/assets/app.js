@@ -104,10 +104,11 @@ function titleCell(r) {
   else if (r.o != null && r.o >= 0.8 * threshold(r))
     badge = `<span class="tag near" title="Within 80% of the score this tag needs">near ${TAG[bucketTag(r)]}</span>`;
   return `<a href="${yt(r.id)}" target="_blank" rel="noopener" title="${esc(r.t)}">${esc(r.t)}</a>
-    <div class="sub"><a href="videos.html?channel=${encodeURIComponent(ch.id || "")}">${esc(ch.name || "")}</a></div>
+    <div class="sub"><a href="channel.html?id=${encodeURIComponent(ch.id || "")}" title="Channelytics: this channel at a glance">${esc(ch.name || "")}</a></div>
     <div class="badges">${r.f === "S" ? '<span class="fmt">Short</span>' : ""}${badge}<a class="det" href="video.html?id=${encodeURIComponent(r.id)}" target="_blank" rel="noopener" title="Open metrics and the 28-day chart in a new tab">Details ↗</a></div>`;
 }
 function linkCell(link, dom) {
+  if (link && /^mailto:/i.test(link)) return `<a href="${esc(link)}" title="${esc(link.slice(7))}">${esc(link.slice(7))}</a>`;
   if (!link || !/^https?:\/\//i.test(link)) return dash();
   return `<a href="${esc(link)}" target="_blank" rel="noopener nofollow" title="${esc(link)}">${esc(dom || link)}</a>`;
 }
@@ -133,7 +134,7 @@ function header(active) {
   }).join("");
   return `<header><div class="wrap">
     <div class="top"><a class="brand" href="index.html">YouTube Business Radar</a>
-      <span class="asof">Data as of ${asOf}${META ? ` · ${META.channels} channels · ${META.videos.toLocaleString("en-IN")} videos · ${META.snapshot_days} of 28 days of snapshots` : ""}</span></div>
+      <span class="asof">Data as of ${asOf}${META ? ` · ${META.channels} channels · ${META.videos.toLocaleString("en-IN")} videos · ${META.snapshot_days} of 29 days of snapshots` : ""}</span></div>
     <nav>${links}</nav></div></header>`;
 }
 
@@ -311,7 +312,7 @@ const CH_DEFAULTS = { q: "", niche: "", lang: "", country: "", sort: "tagged" };
 function channelsPage() {
   const state = readState(CH_DEFAULTS);
   $("#app").innerHTML = header("channels") + `<main class="wrap"><h1>Channels</h1>
-    <p class="blurb">All tracked channels. Tag counts are for today. Click a channel's "Videos" link to see its videos sorted by outlier score.</p>
+    <p class="blurb">All tracked channels. Click a channel for its Channelytics page: views gained, upload frequency, and every sponsor, affiliate, coupon and own product it promotes. Tag counts are for today.</p>
     <div class="filters">
       <input type="search" id="f-q" placeholder="Search channels" value="${esc(state.q)}" aria-label="Search channels">
       <select id="f-niche" aria-label="Niche">${opt("", "All niches", state.niche)}${uniq(CHANNELS.map((c) => c.niche)).map((n) => opt(n, n, state.niche)).join("")}</select>
@@ -321,9 +322,10 @@ function channelsPage() {
     </div>
     <div class="bar"><span id="count"></span><label>Sort by <select id="f-sort">
       ${opt("tagged", "Tagged videos", state.sort)}${opt("subs", "Subscribers", state.sort)}${opt("subs_7d", "Subscriber change, 7 days", state.sort)}
+      ${opt("v7", "Views gained, 7 days", state.sort)}${opt("v1", "Views gained, 24 hours", state.sort)}${opt("sp90", "Sponsors, 90 days", state.sort)}${opt("sp_last", "Latest sponsor", state.sort)}
       ${opt("uploads_30d", "Uploads, 30 days", state.sort)}${opt("last_upload", "Last upload", state.sort)}${opt("name", "Name", state.sort)}
     </select></label></div>
-    <div id="results"></div></main>`;
+    <div id="results" class="chtbl"></div></main>`;
 
   function draw() {
     const q = state.q.trim().toLowerCase();
@@ -335,17 +337,21 @@ function channelsPage() {
     $("#count").textContent = `${list.length} of ${CHANNELS.length} channels`;
     const tc = (n, cls = "") => n ? `<span class="x ${cls}">${n}</span>` : dash();
     $("#results").innerHTML = list.length ? `<table class="tbl"><thead><tr>
-        <th class="l"></th><th class="l">Channel</th><th>Subscribers</th><th>7-day change</th><th>Videos</th><th>Uploads, 30 d</th><th>Last upload</th>
+        <th class="l"></th><th class="l">Channel</th><th>Subscribers</th><th>7-day change</th><th title="Views gained in 24 hours (estimate)">Views, 24 h</th><th title="Views gained in 7 days (estimate)">Views, 7 d</th><th>Videos</th><th>Uploads, 30 d</th><th>Last upload</th><th title="Sponsor brands in videos from the last 90 days">Sponsors, 90 d</th><th title="Newest video with a sponsor link">Last sponsor</th>
         <th title="Trending">Trend.</th><th title="Rising">Rising</th><th title="Evergreen">Everg.</th><th title="Strong evergreen">Strong</th><th title="Paid-promotion videos">Promoted</th></tr></thead><tbody>
       ${list.map((c) => `<tr>
         <td class="thumb">${c.thumb ? `<img loading="lazy" alt="" src="${esc(c.thumb)}" style="width:44px;aspect-ratio:1;border-radius:50%">` : ""}</td>
-        <td class="l"><a href="https://www.youtube.com/${c.handle ? "@" + encodeURIComponent(c.handle) : "channel/" + encodeURIComponent(c.id)}" target="_blank" rel="noopener"><b>${esc(c.name)}</b></a>
-          <div class="sub">${esc(c.niche)} · ${esc(c.lang)}${c.country ? " · " + esc(c.country) : ""} · <a href="videos.html?channel=${encodeURIComponent(c.id)}">Videos →</a></div></td>
+        <td class="l"><a href="channel.html?id=${encodeURIComponent(c.id)}" title="Channelytics"><b>${esc(c.name)}</b></a>
+          <div class="sub">${esc(c.niche)} · ${esc(c.lang)}${c.country ? " · " + esc(c.country) : ""} · <a href="videos.html?channel=${encodeURIComponent(c.id)}">Videos →</a> · <a href="${channelUrl(c)}" target="_blank" rel="noopener">YouTube ↗</a></div>${c.email ? `<div class="sub">✉ <a href="mailto:${esc(c.email)}">${esc(c.email)}</a></div>` : ""}</td>
         <td class="m" data-k="Subs">${num(c.subs)}</td>
         <td class="m${c.subs_7d == null ? " blank" : ""}" data-k="7 d">${c.subs_7d == null ? dash() : gain(c.subs_7d)}</td>
+        <td class="m${c.v1 == null ? " blank" : ""}" data-k="Views 24 h">${num(c.v1)}</td>
+        <td class="m${c.v7 == null ? " blank" : ""}" data-k="Views 7 d">${num(c.v7)}</td>
         <td class="m" data-k="Videos">${num(c.videos)}</td>
         <td class="m" data-k="30 d uploads">${c.uploads_30d}</td>
         <td class="m" data-k="Last">${c.last_upload ? age(c.last_upload) + " ago" : dash()}</td>
+        <td class="m${c.sp90 ? "" : " blank"}" data-k="Sponsors 90 d">${c.sp90 ? c.sp90 : dash()}</td>
+        <td class="m${c.sp_last ? "" : " blank"}" data-k="Last sponsor">${c.sp_last ? age(c.sp_last) + " ago" : dash()}</td>
         <td class="m${c.T ? "" : " blank"}" data-k="Trending">${tc(c.T, "hot")}</td>
         <td class="m${c.R ? "" : " blank"}" data-k="Rising">${tc(c.R, "hot")}</td>
         <td class="m${c.E ? "" : " blank"}" data-k="Evergreen">${tc(c.E, "ok")}</td>
@@ -441,7 +447,7 @@ async function videoDetailPage() {
   main.innerHTML = `<div class="vd">
       <a href="${yt(v.id)}" target="_blank" rel="noopener"><img alt="" src="https://i.ytimg.com/vi/${encodeURIComponent(v.id)}/mqdefault.jpg"></a>
       <div><h1><a href="${yt(v.id)}" target="_blank" rel="noopener" style="text-decoration:none">${esc(v.t)}</a></h1>
-        <div class="sub"><a href="videos.html?channel=${encodeURIComponent(ch.id || "")}">${esc(ch.name || "")}</a> · published ${pubDate} (${age(v.p)} ago)
+        <div class="sub"><a href="channel.html?id=${encodeURIComponent(ch.id || "")}">${esc(ch.name || "")}</a> · published ${pubDate} (${age(v.p)} ago)
           ${v.f === "S" ? '<span class="fmt">Short</span>' : ""}${v.tag ? `<span class="tag">${TAG[v.tag]}</span>` : ""}</div>
         ${d && d.paid ? `<div class="promo">Includes paid promotion (declared by the creator). Most likely promotion link: ${d.link ? linkCell(d.link, d.link) + " " + (d.lt ? typeBadge(d.lt) : "") : "none"}</div>` : ""}
       </div></div>
@@ -453,7 +459,7 @@ async function videoDetailPage() {
       ${d.links.map(([pos, t, url, label, short, sub, line]) => `<tr><td class="l dim">${pos}</td><td class="l">${typeBadge(t, short)}${sub ? `<div>${subBadge(sub)}</div>` : ""}</td>
         <td class="l">${t === "coupon" ? `<b>${esc(label)}</b>` : `${t === "youtube" || url.startsWith("@") ? esc(label) + "<br>" : ""}${url.startsWith("@") ? "" : linkCell(url, url)}`}</td><td class="l line">${esc(line)}</td></tr>`).join("")}
       </tbody></table>` : ""}
-    <p class="note">${d ? "" : "Only a summary is available for this video: detail with the chart is kept for tagged and promoted videos. "}Statistics are kept for 28 days, so there is no lifetime curve.</p>`;
+    <p class="note">${d ? "" : "Only a summary is available for this video: detail with the chart is kept for tagged and promoted videos. "}Statistics are kept for 29 days (YouTube allows 30), so there is no lifetime curve.</p>`;
 
   function drawTiles() {
     const t = TABS[tab];
@@ -500,12 +506,371 @@ async function videoDetailPage() {
 }
 
 
+// ---------------------------------------------------------------- Channelytics (channel.html)
+
+const CX_DEFAULTS = { id: "", tab: "overview", type: "", period: "", fresh: "", sort: "last", q: "",
+  vq: "", vf: "", vp: "", vsort: "d7" };
+const CX_TABS = [["overview", "Overview"], ["promotions", "Promotions"], ["links", "Their links"], ["videos", "Videos"],
+  ["promoted", "Promoted videos"]];
+const CX_TYPES = [["sponsor", "Sponsors"], ["affiliate", "Affiliates"], ["coupon", "Coupons"], ["own", "Own products"],
+  ["booking", "Booking & leads"], ["short", "Short links"]];
+const CX_DISCLAIMER = "Estimate from our daily tracking of this channel's public videos. Excludes private and deleted videos and the first hours of brand-new uploads. Snapshot times vary by a few hours.";
+const fmtDate = (p) => (p ? new Date(p * 1000).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" }) : "–");
+const pct = (a, b) => (a == null || !b ? null : Math.round(((a - b) / b) * 100));
+const channelUrl = (c) => `https://www.youtube.com/${c.handle ? "@" + encodeURIComponent(c.handle) : "channel/" + encodeURIComponent(c.id)}`;
+
+async function channelPage() {
+  const state = readState(CX_DEFAULTS);
+  const c = CH_BY_ID[state.id];
+  $("#app").innerHTML = header("channels") + `<main class="wrap"><p class="loading">Loading channel…</p></main>`;
+  const main = $("main");
+  if (!c) { main.innerHTML = `<div class="empty">This channel is not tracked (or the link is wrong). <a href="channels.html">All channels →</a></div>`; return; }
+  let d;
+  try { d = await getJSON(`channels/${encodeURIComponent(c.id)}.json`); }
+  catch (e) { main.innerHTML = `<div class="empty">Could not load this channel (${esc(e.message)}).</div>`; return; }
+  document.title = `${c.name} · Channelytics`;
+  const videos = objects(d.videos);
+  // Lines are stored once per file: row.line and row.li[k] are numbers in d.texts.
+  const promos = objects(d.promos).map((r) => ({ ...r, line: d.texts[r.line] || "", li: r.li.map((t) => d.texts[t] || "") }));
+  const about = (d.about || "").trim();
+  const ABOUT_MAX = 300;
+
+  main.innerHTML = `
+    <div class="crumb"><a href="channels.html">Channels</a> › <b>${esc(c.name)}</b></div>
+    <div class="chead">
+      ${c.thumb ? `<img alt="" src="${esc(c.thumb)}">` : `<span class="ph"></span>`}
+      <div class="who"><h1><a href="${channelUrl(c)}" target="_blank" rel="noopener">${esc(c.name)}</a>
+        ${c.handle ? `<span class="handle">@${esc(c.handle.replace(/^@/, ""))}</span>` : ""}</h1>
+        <div class="chips">${[c.niche, c.lang, c.country].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}
+          ${d.joined ? `<span class="chip">Joined ${esc(new Date(d.joined * 1000).toLocaleDateString("en-IN", { month: "short", year: "numeric" }))}</span>` : ""}</div></div>
+      <div class="big">
+        <div><b>${num(c.subs)}</b><span>subscribers</span></div>
+        <div><b>${num(d.total_views)}</b><span>total views</span></div>
+        <div><b>${num(c.videos)}</b><span>videos</span></div></div>
+    </div>
+    ${about ? `<div class="about"><div class="k">About</div><div id="about-text"></div></div>` : ""}
+    ${cxContactStrip(d.contacts || [])}
+    <div class="ctabs" role="tablist">${CX_TABS.map(([k, l]) => `<button type="button" role="tab" data-tab="${k}">${l}${k === "promotions" ? `<span class="n">${promos.length}</span>` : k === "videos" ? `<span class="n">${videos.length}</span>` : k === "promoted" ? `<span class="n">${videos.filter((x) => x.paid).length}</span>` : ""}</button>`).join("")}</div>
+    <div id="cbody"></div>`;
+
+  if (about) {
+    const box = $("#about-text");
+    const short = about.length > ABOUT_MAX;
+    const drawAbout = (open) => {
+      box.innerHTML = `<span class="txt">${esc(open || !short ? about : about.slice(0, ABOUT_MAX).trimEnd() + "…")}</span>${short ? ` <button type="button" class="more">${open ? "less ▴" : "more ▾"}</button>` : ""}`;
+      if (short) $(".more", box).addEventListener("click", () => drawAbout(!open));
+    };
+    drawAbout(false);
+  }
+  for (const b of document.querySelectorAll(".ctabs button")) b.addEventListener("click", () => { state.tab = b.dataset.tab; show(); });
+  $("#all-contacts")?.addEventListener("click", (e) => { e.preventDefault(); state.tab = "links"; show(); $("#contacts")?.scrollIntoView(); });
+
+  function show() {
+    for (const b of document.querySelectorAll(".ctabs button")) b.classList.toggle("on", b.dataset.tab === state.tab);
+    writeState(state, CX_DEFAULTS);
+    const body = $("#cbody");
+    if (state.tab === "promotions") return cxPromotions(body, state, promos, videos, c, show);
+    if (state.tab === "links") return cxLinks(body, d);
+    if (state.tab === "videos") return cxVideos(body, state, videos);
+    if (state.tab === "promoted") return cxPromoted(body, state, videos, promos);
+    return cxOverview(body, state, d, c, promos, videos, show);
+  }
+  show();
+}
+
+function cxOverview(body, state, d, c, promos, videos, show) {
+  const v = d.views, k = d.content;
+  const tile = (label, w, prevLabel) => {
+    if (w.g == null) return `<div class="tile wait"><div class="k">${label}</div><div class="v sm">${w.wait ? `Available in ${w.wait} more day${w.wait > 1 ? "s" : ""}` : "Not available (gap in snapshots)"}</div></div>`;
+    const ch = pct(w.g, w.prev);
+    return `<div class="tile"><div class="k">${label}</div><div class="v">${num(w.g)}</div>
+      ${ch == null ? (prevLabel ? `<div class="h">${w.prev == null ? "Comparison needs more days" : ""}</div>` : "") : `<div class="h ${ch >= 0 ? "up" : "down"}">${ch >= 0 ? "▲" : "▼"} ${Math.abs(ch)}% vs ${prevLabel}</div>`}</div>`;
+  };
+  const perDay = v["7"].g != null ? v["7"].g / 7 : v["1"].g;
+  const topKey = v["7"].g != null ? "d7" : "d1";
+  const top = videos.filter((x) => x[topKey] != null).sort((a, b) => b[topKey] - a[topKey]).slice(0, 5);
+  const gainSum = v[topKey === "d7" ? "7" : "1"].g || 0;
+  const maxM = Math.max(1, ...d.months.map(([, l, s]) => l + s));
+  const yearMonths = d.months.filter((_, i) => i % 6 === 0 || i === d.months.length - 1);
+  const money = CX_TYPES.map(([t, label]) => {
+    const rows = t === "coupon" ? promos.filter((r) => r.codes.length) : promos.filter((r) => r.type === t);
+    const n = t === "coupon" ? new Set(rows.flatMap((r) => r.codes)).size : rows.length;
+    // Names of brands first: a short link (bit.ly) says nothing until opened.
+    const names = rows.slice().sort((a, b) => a.short - b.short || b.last - a.last).slice(0, 3)
+      .map((r) => t === "coupon" ? r.codes[0] : r.label);
+    return [t, label, n, names];
+  });
+  const paidN = videos.filter((x) => x.paid).length;
+  body.innerHTML = `
+    <h2 class="h2">Views gained</h2>
+    <div class="tiles cx5">
+      ${tile("Last 24 hours", v["1"], "the day before")}
+      ${tile("Last 7 days", v["7"], "the 7 days before")}
+      ${tile("Last 28 days", v["28"], "")}
+      <div class="tile"><div class="k">Average per day${v["7"].g != null ? " (7 d)" : ""}</div><div class="v">${perDay == null ? dash() : num(perDay)}</div></div>
+      <div class="tile"><div class="k">Subscribers, 7 days</div><div class="v">${c.subs_7d == null ? dash() : gain(c.subs_7d)}</div>${c.subs_7d == null ? `<div class="h">Needs 7 days of channel stats</div>` : ""}</div>
+    </div>
+    <p class="note disc">${CX_DISCLAIMER}</p>
+
+    <div class="cgrid">
+      <div class="card"><h3>Content and frequency</h3>
+        <div class="kv">
+          <div><span>Uploads per week (last 4 weeks)</span><b>${k.wk_now}</b><em>usually ${k.wk_usual}</em></div>
+          <div><span>Usual gap between uploads</span><b>${k.gap == null ? "–" : `${k.gap} day${k.gap === 1 ? "" : "s"}`}</b><em>last 50 uploads</em></div>
+          <div><span>Usual posting days</span><b>${k.days.length ? esc(k.days.join(", ")) : "No pattern"}</b><em>last 12 months, IST</em></div>
+          <div><span>Last upload</span><b>${k.last ? age(k.last) + " ago" : "–"}</b><em>${fmtDate(k.last)}</em></div>
+          <div><span>Median views, long</span><b>${num(k.med_long)}</b><em>last 30 over 7 days old</em></div>
+          <div><span>Median views, Shorts</span><b>${num(k.med_short)}</b><em>last 30 over 7 days old</em></div>
+        </div>
+        <div class="split"><span style="flex:${k.long || 0}" class="L"></span><span style="flex:${k.short || 0}" class="S"></span></div>
+        <div class="legend"><span><i class="L"></i>Long ${k.long.toLocaleString("en-IN")}</span><span><i class="S"></i>Shorts ${k.short.toLocaleString("en-IN")}</span>
+          <span>Tags today: ${c.T} trending · ${c.R} rising · ${c.E} evergreen · ${c.S} strong</span></div>
+      </div>
+      <div class="card"><h3>Uploads per month <span class="dim">(last 24 months)</span></h3>
+        <div class="bars">${d.months.map(([m, l, s]) => `<div title="${m}: ${l} long, ${s} Shorts"><span class="S" style="height:${(s / maxM) * 100}%"></span><span class="L" style="height:${(l / maxM) * 100}%"></span></div>`).join("")}</div>
+        <div class="axis">${yearMonths.map(([m]) => `<span>${new Date(m + "-01").toLocaleDateString("en-IN", { month: "short", year: "numeric" })}</span>`).join("")}</div>
+        <div class="legend"><span><i class="L"></i>Long</span><span><i class="S"></i>Shorts</span></div>
+      </div>
+    </div>
+
+    <h2 class="h2">What drove views ${topKey === "d7" ? "this week" : "in the last 24 hours"} <span class="dim">(top 5 videos by views gained)</span></h2>
+    ${top.length ? `<table class="tbl"><thead><tr><th class="l"></th><th class="l">Video</th><th>Published</th><th>Gained</th><th>Share of channel</th></tr></thead><tbody>
+      ${top.map((x) => `<tr><td class="thumb"><a href="${yt(x.id)}" target="_blank" rel="noopener"><img loading="lazy" alt="" src="https://i.ytimg.com/vi/${encodeURIComponent(x.id)}/mqdefault.jpg"></a></td>
+        <td class="l title"><a href="${yt(x.id)}" target="_blank" rel="noopener">${esc(x.t)}</a><div class="badges">${x.f === "S" ? '<span class="fmt">Short</span>' : ""}${x.tag ? `<span class="tag">${TAG[x.tag]}</span>` : ""}<a class="det" href="video.html?id=${encodeURIComponent(x.id)}" target="_blank" rel="noopener">Details ↗</a></div></td>
+        <td class="m" data-k="Published">${age(x.p)} ago</td><td class="m" data-k="Gained"><b>${gain(x[topKey])}</b></td>
+        <td class="m" data-k="Share">${gainSum ? Math.round((x[topKey] / gainSum) * 100) + "%" : dash()}</td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">Needs two days of snapshots.</div>`}
+
+    <h2 class="h2">Money at a glance <span class="dim">(from the links in their video descriptions, all time; click a card to see the list)</span></h2>
+    <div class="money">${money.map(([t, label, n, names]) => `<button type="button" class="mcard m-${t}" data-type="${t}">
+        <span class="k">${label}</span><b>${n}</b><span class="names">${n ? esc(names.join(", ")) + (n > 3 ? "…" : "") : "None found"}</span></button>`).join("")}
+      <div class="mcard m-paid"><span class="k">Paid-promotion videos</span><b>${paidN}</b><span class="names">YouTube's "includes paid promotion" flag</span></div>
+    </div>`;
+  for (const b of body.querySelectorAll(".mcard[data-type]")) b.addEventListener("click", () => {
+    Object.assign(state, { tab: "promotions", type: b.dataset.type, period: "", fresh: "" });
+    show(); scrollTo(0, 0);
+  });
+}
+
+function cxPromotions(body, state, promos, videos, c, show) {
+  const open = new Set();
+  let shownVids = {};
+  body.innerHTML = `
+    <div class="filters cxf">
+      <select id="p-period" aria-label="Period">${PERIODS.map(([k, l]) => opt(k, l, state.period)).join("")}</select>
+      <label class="chk"><input type="checkbox" id="p-fresh"${state.fresh ? " checked" : ""}> New only <span class="dim">(first seen in this period)</span></label>
+      <select id="p-sort" aria-label="Sort">${opt("last", "Latest first", state.sort)}${opt("first", "Newest first seen", state.sort)}${opt("n", "Most videos", state.sort)}${opt("views", "Most views", state.sort)}</select>
+      <input type="search" id="p-q" placeholder="Search brand, link or code" value="${esc(state.q)}" aria-label="Search promotions">
+      <button type="button" id="p-csv">Download CSV</button>
+    </div>
+    <div class="dchips" id="p-types"></div>
+    <div id="p-note" class="bar"></div>
+    <div id="p-list"></div>
+    <p class="note">One row per brand or link found in this channel's video descriptions. Coupon codes are shown with the brand they belong to. Click a row to see its videos. Types and markers follow the <a href="links.html">Links page</a> rules.</p>`;
+
+  const cutoff = () => (state.period ? nowSec() - Number(state.period) * 86400 : null);
+  function inPeriod(r) {
+    const lo = cutoff();
+    if (lo == null) return { ...r, pn: r.n, pv: r.views, pvids: r.vids };
+    const pvids = r.vids.filter((i) => (videos[i].p || 0) >= lo);
+    return { ...r, pn: pvids.length, pv: pvids.reduce((s, i) => s + (videos[i].v || 0), 0), pvids };
+  }
+  function base() {
+    const q = state.q.trim().toLowerCase(), lo = cutoff();
+    return promos.map(inPeriod).filter((r) => r.pn > 0 && (!state.fresh || lo == null || r.first >= lo) &&
+      (!q || r.label.toLowerCase().includes(q) || r.url.toLowerCase().includes(q) || r.codes.some((x) => x.toLowerCase().includes(q))));
+  }
+  const ofType = (r, t) => (t === "coupon" ? r.codes.length > 0 : r.type === t);
+  function draw() {
+    writeState(state, CX_DEFAULTS);
+    const all = base();
+    $("#p-types").innerHTML = [["", "All", all.length], ...CX_TYPES.map(([t, l]) => [t, l, all.filter((r) => ofType(r, t)).length])]
+      .map(([t, l, n]) => `<button type="button" class="dchip${state.type === t ? " on" : ""}${t ? ` dt-${t}` : ""}" data-t="${t}">${l} <b>${n}</b></button>`).join("");
+    for (const b of $("#p-types").querySelectorAll("button")) b.addEventListener("click", () => { state.type = b.dataset.t; draw(); });
+    const list = all.filter((r) => !state.type || ofType(r, state.type));
+    const key = { last: (r) => r.last, first: (r) => r.first, n: (r) => r.pn, views: (r) => r.pv }[state.sort] || ((r) => r.last);
+    list.sort((a, b) => key(b) - key(a) || b.pn - a.pn);
+    $("#p-note").innerHTML = `<span>${list.length} of ${promos.length} promotions${state.period ? ` · counts for ${periodName(state.period)}` : ""}${state.fresh && state.period ? " · first seen in this period only" : ""}</span>`;
+    $("#p-csv").onclick = () => download(`${c.name.replace(/[^\w-]+/g, "_")}-promotions.csv`, cxCSV(list, videos, c), "text/csv");
+    if (!list.length) { $("#p-list").innerHTML = `<div class="empty">${promos.length ? "No promotions match these filters." : "No promotion links found in this channel's descriptions."}</div>`; return; }
+    $("#p-list").innerHTML = `<table class="tbl lk cxp"><thead><tr><th class="l"></th><th class="l">Brand / link</th><th class="l">Type</th><th class="l">Code(s)</th><th>First seen</th><th>Last seen</th><th>Videos</th><th>Views</th><th title="Videos with YouTube's paid-promotion flag">Paid flag</th></tr></thead><tbody>
+      ${list.map((r) => `<tr class="prow${open.has(r.key) ? " open" : ""}" data-k="${esc(r.key)}" tabindex="0" aria-expanded="${open.has(r.key)}">
+        <td class="l caret">${open.has(r.key) ? "▾" : "▸"}</td>
+        <td class="l"><b>${esc(r.label)}</b>${r.url && /^https?:/i.test(r.url) ? `<div class="sub">${linkCell(r.url, r.url.replace(/^https?:\/\/(www\.)?/i, "").slice(0, 60))}</div>` : ""}${r.subs ? `<div>${subBadge(r.subs)}</div>` : ""}</td>
+        <td class="l">${typeBadge(r.type, r.short)}</td>
+        <td class="l code">${r.codes.length ? r.codes.map((x) => `<code>${esc(x)}</code>`).join(" ") : dash()}</td>
+        <td class="m" data-k="First">${fmtDate(r.first)}</td><td class="m" data-k="Last">${age(r.last)} ago</td>
+        <td class="m" data-k="Videos">${r.pn}</td><td class="m" data-k="Views">${num(r.pv)}</td>
+        <td class="m" data-k="Paid">${r.paid ? r.paid : dash()}</td></tr>
+        ${open.has(r.key) ? `<tr class="pvids"><td colspan="9">${cxPromoVideos(r, videos, shownVids[r.key] || 25)}</td></tr>` : ""}`).join("")}
+      </tbody></table>`;
+    for (const tr of $("#p-list").querySelectorAll("tr.prow")) {
+      const toggle = () => { const k = tr.dataset.k; open.has(k) ? open.delete(k) : open.add(k); draw(); };
+      tr.addEventListener("click", (e) => { if (!e.target.closest("a")) toggle(); });
+      tr.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } });
+    }
+    for (const b of $("#p-list").querySelectorAll("button.allv")) b.addEventListener("click", () => { shownVids[b.dataset.k] = Infinity; draw(); });
+  }
+  $("#p-period").addEventListener("change", (e) => { state.period = e.target.value; draw(); });
+  $("#p-fresh").addEventListener("change", (e) => { state.fresh = e.target.checked ? "1" : ""; if (state.fresh && !state.period) { state.period = "90"; $("#p-period").value = "90"; } draw(); });
+  $("#p-sort").addEventListener("change", (e) => { state.sort = e.target.value; draw(); });
+  $("#p-q").addEventListener("input", (e) => { state.q = e.target.value; draw(); });
+  draw();
+}
+
+function cxPromoVideos(r, videos, limit) {
+  const ids = r.pvids;
+  const lineOf = new Map(r.vids.map((i, k) => [i, r.li[k]]));
+  const rows = ids.slice(0, limit).map((i) => {
+    const x = videos[i];
+    const line = lineOf.get(i) || r.line;
+    return `<div class="pv"><a href="${yt(x.id)}" target="_blank" rel="noopener"><img loading="lazy" alt="" src="https://i.ytimg.com/vi/${encodeURIComponent(x.id)}/mqdefault.jpg"></a>
+      <div><a href="${yt(x.id)}" target="_blank" rel="noopener" class="t">${esc(x.t)}</a>
+        <div class="sub">${fmtDate(x.p)} · ${num(x.v)} views${x.paid ? " · paid-promotion flag" : ""} · <a class="det" href="video.html?id=${encodeURIComponent(x.id)}" target="_blank" rel="noopener">Details ↗</a></div>
+        <div class="line">“${esc(line)}”</div></div></div>`;
+  }).join("");
+  const more = ids.length > limit ? `<button type="button" class="allv" data-k="${esc(r.key)}">Show all ${ids.length} videos</button>` : "";
+  return `<div class="pvs"><div class="sub">Videos with this ${r.type === "coupon" ? "code" : "link"}, newest first, and the line from the description it sits on</div>${rows}${more}</div>`;
+}
+
+function cxCSV(list, videos, c) {
+  const cols = ["brand", "type", "markers", "codes", "url", "first_seen", "last_seen", "videos", "views", "paid_flag_videos", "latest_line", "channel"];
+  const q = (x) => { const s = String(x ?? ""); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const day = (p) => (p ? new Date(p * 1000).toISOString().slice(0, 10) : "");
+  return "﻿" + [cols.join(","), ...list.map((r) => [r.label, r.type, r.subs, r.codes.join(" "), r.url, day(r.first), day(r.last), r.pn, r.pv, r.paid, r.line, c.name].map(q).join(","))].join("\n") + "\n";
+}
+
+function cxLinks(body, d) {
+  const cts = d.contacts || [];
+  const contactsHtml = `<h2 class="h2" id="contacts">Own emails and WhatsApp</h2>
+    ${cts.length ? `<table class="tbl lk"><thead><tr><th class="l">Contact</th><th class="l">Marker</th><th>Videos</th><th>Share of videos</th><th>Last used</th></tr></thead><tbody>
+      ${cts.map(([kind, label, url, n, share, subs, last]) => `<tr><td class="l">${kind === "email" ? "✉ " + linkCell(url) : "WhatsApp " + linkCell(url, label.replace(/^WhatsApp /, ""))}</td>
+        <td class="l">${subBadge(subs.split(",").filter((x) => x !== "self").join(",")) || dash()}</td><td class="m" data-k="Videos">${n}</td><td class="m" data-k="Share">${share >= 0.01 ? Math.round(share * 100) + "%" : "under 1%"}</td>
+        <td class="m" data-k="Last">${age(last)} ago</td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">No own email or WhatsApp number found in this channel's descriptions.</div>`}
+    <p class="note">Other people's emails and numbers found in the descriptions (sponsors, guests, companies) are on the <a href="links.html?tab=email">Links page</a>.</p>`;
+  if (!d.links.length) { body.innerHTML = contactsHtml + `<h2 class="h2">Standing links</h2><div class="empty">No standing links: no link appears in at least a quarter of this channel's descriptions.</div>`; return; }
+  const groups = {};
+  for (const [g, label, url, n, share, t] of d.links) (groups[g] ||= []).push({ label, url, n, share, t });
+  body.innerHTML = contactsHtml + `<h2 class="h2">Standing links</h2><p class="blurb">The links this channel puts on most of its videos (in at least a quarter of its descriptions): its standing footer. YouTube's API no longer gives out the About-page links, so this is the closest match.</p>
+    <div class="topics">${Object.entries(groups).map(([g, items]) => `<div class="card"><h3>${esc(g)}</h3>
+      <ul class="slinks">${items.map((x) => `<li><span>${/^https?:/i.test(x.url) ? linkCell(x.url, x.url.replace(/^https?:\/\/(www\.)?/i, "")) : `<b>${esc(x.label)}</b>`}</span>
+        <span class="dim">on ${Math.round(x.share * 100)}% of videos (${x.n})</span></li>`).join("")}</ul></div>`).join("")}</div>`;
+}
+
+function cxVideos(body, state, videos) {
+  let page = 1;
+  body.innerHTML = `
+    <div class="filters cxf">
+      <input type="search" id="v-q" placeholder="Search titles" value="${esc(state.vq)}" aria-label="Search titles">
+      <select id="v-f" aria-label="Format">${opt("", "Long and Shorts", state.vf)}${opt("L", "Long only", state.vf)}${opt("S", "Shorts only", state.vf)}</select>
+      <select id="v-p" aria-label="Promotion">${opt("", "Any video", state.vp)}${opt("any", "Has a promotion", state.vp)}${opt("paid", "Paid-promotion flag", state.vp)}${CX_TYPES.map(([t, l]) => opt(t, `Has: ${l.toLowerCase()}`, state.vp)).join("")}</select>
+      <select id="v-s" aria-label="Sort">${opt("d7", "Views gained, 7 days", state.vsort)}${opt("d1", "Views gained, 24 hours", state.vsort)}${opt("v", "Total views", state.vsort)}${opt("p", "Newest", state.vsort)}</select>
+    </div>
+    <div class="bar"><span id="v-count"></span></div><div id="v-list"></div><div class="pager" id="v-pager"></div>
+    <p class="note">${CX_DISCLAIMER}</p>`;
+  function draw() {
+    writeState(state, CX_DEFAULTS);
+    const q = state.vq.trim().toLowerCase();
+    const list = videos.filter((x) => (!state.vf || x.f === state.vf) && (!q || (x.t || "").toLowerCase().includes(q)) &&
+      (!state.vp || (state.vp === "any" ? !!x.pt : state.vp === "paid" ? !!x.paid : x.pt.split(",").includes(state.vp))));
+    const k = state.vsort;
+    list.sort((a, b) => (b[k] ?? -1) - (a[k] ?? -1) || (b.p || 0) - (a.p || 0));
+    const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+    page = Math.min(page, pages);
+    $("#v-count").textContent = `${list.length.toLocaleString("en-IN")} of ${videos.length.toLocaleString("en-IN")} videos`;
+    const rows = list.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+    $("#v-list").innerHTML = rows.length ? `<table class="tbl"><thead><tr><th class="l"></th><th class="l">Video</th><th>Published</th><th>Views</th><th>+24 h</th><th>+7 d</th><th class="l">Promotion</th></tr></thead><tbody>
+      ${rows.map((x) => `<tr><td class="thumb"><a href="${yt(x.id)}" target="_blank" rel="noopener"><img loading="lazy" alt="" src="https://i.ytimg.com/vi/${encodeURIComponent(x.id)}/mqdefault.jpg"></a></td>
+        <td class="l title"><a href="${yt(x.id)}" target="_blank" rel="noopener" title="${esc(x.t)}">${esc(x.t)}</a>
+          <div class="badges">${x.f === "S" ? '<span class="fmt">Short</span>' : ""}${x.tag ? `<span class="tag">${TAG[x.tag]}</span>` : ""}<a class="det" href="video.html?id=${encodeURIComponent(x.id)}" target="_blank" rel="noopener">Details ↗</a></div></td>
+        <td class="m" data-k="Published">${age(x.p)} ago</td><td class="m" data-k="Views">${num(x.v)}</td>
+        <td class="m${x.d1 == null ? " blank" : ""}" data-k="24 h">${gain(x.d1)}</td><td class="m${x.d7 == null ? " blank" : ""}" data-k="7 d">${gain(x.d7)}</td>
+        <td class="l">${x.pt ? x.pt.split(",").map((t) => typeBadge(t)).join("") : ""}${x.paid ? `<span class="ls" title="YouTube's includes-paid-promotion flag">Paid flag</span>` : ""}</td></tr>`).join("")}
+      </tbody></table>` : `<div class="empty">No videos match these filters.</div>`;
+    $("#v-pager").innerHTML = pages > 1 ? `<button type="button" id="v-prev"${page <= 1 ? " disabled" : ""}>← Previous</button><span>Page ${page} of ${pages}</span><button type="button" id="v-next"${page >= pages ? " disabled" : ""}>Next →</button>` : "";
+    if (pages > 1) {
+      $("#v-prev").onclick = () => { page--; draw(); scrollTo(0, body.offsetTop); };
+      $("#v-next").onclick = () => { page++; draw(); scrollTo(0, body.offsetTop); };
+    }
+  }
+  $("#v-q").addEventListener("input", (e) => { state.vq = e.target.value; page = 1; draw(); });
+  $("#v-f").addEventListener("change", (e) => { state.vf = e.target.value; page = 1; draw(); });
+  $("#v-p").addEventListener("change", (e) => { state.vp = e.target.value; page = 1; draw(); });
+  $("#v-s").addEventListener("change", (e) => { state.vsort = e.target.value; page = 1; draw(); });
+  draw();
+}
+
+// "on 83% of videos", or "on 2 videos" when that rounds to 0%.
+const onVideos = (n, share) => (share >= 0.01 ? `on ${Math.round(share * 100)}% of videos` : `on ${n} video${n === 1 ? "" : "s"}`);
+
+function cxContactStrip(cts) {
+  // Only the channel's own contacts; other people's emails are on the Links page.
+  if (!cts.length) return "";
+  const shown = cts.slice(0, 4);
+  return `<div class="contact"><span class="k">Contact</span>
+    ${shown.map(([kind, label, url, n, share, subs]) => `<span class="ci">${kind === "email" ? "✉" : "WhatsApp"} ${linkCell(url, label.replace(/^WhatsApp /, ""))}
+      ${subs.split(",").includes("biz") ? `<span class="ls">Business inquiries</span>` : ""}<span class="dim">${onVideos(n, share)}</span></span>`).join("")}
+    ${cts.length > shown.length ? `<a href="#" id="all-contacts">${cts.length - shown.length} more →</a>` : ""}</div>`;
+}
+
+function cxPromoted(body, state, videos, promos) {
+  // Each video's promotions, from the Promotions rows that list it.
+  const promoOf = new Map();
+  for (const r of promos) for (const i of r.vids) {
+    if (!promoOf.has(i)) promoOf.set(i, []);
+    promoOf.get(i).push(r);
+  }
+  const rank = { sponsor: 0, coupon: 1, affiliate: 2, short: 3, booking: 4, own: 5 };
+  let page = 1;
+  body.innerHTML = `
+    <p class="blurb" style="margin-top:14px">Videos where the creator ticked YouTube's "includes paid promotion" box, newest first, with what the description promotes (sponsors first). Creators who don't tick the box are not listed: the Promotions tab has every link.</p>
+    <div class="filters cxf">
+      <input type="search" id="pp-q" placeholder="Search titles or brands" value="${esc(state.vq)}" aria-label="Search promoted videos">
+      <select id="pp-s" aria-label="Sort">${opt("p", "Newest", state.vsort === "p" ? "p" : "")}${opt("v", "Total views", state.vsort)}${opt("d7", "Views gained, 7 days", state.vsort)}</select>
+    </div>
+    <div class="bar"><span id="pp-count"></span></div><div id="pp-list"></div><div class="pager" id="pp-pager"></div>`;
+  const all = videos.map((x, i) => ({ ...x, i })).filter((x) => x.paid);
+  function draw() {
+    writeState(state, CX_DEFAULTS);
+    const q = state.vq.trim().toLowerCase();
+    const list = all.filter((x) => !q || (x.t || "").toLowerCase().includes(q) ||
+      (promoOf.get(x.i) || []).some((r) => r.label.toLowerCase().includes(q) || r.codes.some((c) => c.toLowerCase().includes(q))));
+    const k = ["v", "d7"].includes(state.vsort) ? state.vsort : "p";
+    list.sort((a, b) => (b[k] ?? -1) - (a[k] ?? -1) || (b.p || 0) - (a.p || 0));
+    const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+    page = Math.min(page, pages);
+    $("#pp-count").textContent = `${list.length.toLocaleString("en-IN")} of ${all.length.toLocaleString("en-IN")} paid-promotion videos`;
+    const rows = list.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+    $("#pp-list").innerHTML = rows.length ? `<table class="tbl lk"><thead><tr><th class="l"></th><th class="l">Video</th><th>Published</th><th>Views</th><th>+7 d</th><th class="l">What it promotes</th></tr></thead><tbody>
+      ${rows.map((x) => {
+        const ps = (promoOf.get(x.i) || []).slice().sort((a, b) => (rank[a.type] ?? 9) - (rank[b.type] ?? 9) || b.n - a.n);
+        return `<tr><td class="thumb"><a href="${yt(x.id)}" target="_blank" rel="noopener"><img loading="lazy" alt="" src="https://i.ytimg.com/vi/${encodeURIComponent(x.id)}/mqdefault.jpg"></a></td>
+        <td class="l title"><a href="${yt(x.id)}" target="_blank" rel="noopener" title="${esc(x.t)}">${esc(x.t)}</a>
+          <div class="badges">${x.f === "S" ? '<span class="fmt">Short</span>' : ""}${x.tag ? `<span class="tag">${TAG[x.tag]}</span>` : ""}<a class="det" href="video.html?id=${encodeURIComponent(x.id)}" target="_blank" rel="noopener">Details ↗</a></div></td>
+        <td class="m" data-k="Published">${fmtDate(x.p)}</td><td class="m" data-k="Views">${num(x.v)}</td>
+        <td class="m${x.d7 == null ? " blank" : ""}" data-k="7 d">${gain(x.d7)}</td>
+        <td class="l promo-list">${ps.length ? ps.slice(0, 4).map((r) => `<div>${typeBadge(r.type, r.short)} <b>${esc(r.label)}</b>${r.codes.length ? " " + r.codes.map((c) => `<code>${esc(c)}</code>`).join(" ") : ""}</div>`).join("") + (ps.length > 4 ? `<div class="dim">and ${ps.length - 4} more</div>` : "")
+          : `<span class="dim">No promotion link found in the description</span>`}</td></tr>`;
+      }).join("")}</tbody></table>` : `<div class="empty">${all.length ? "No paid-promotion videos match." : "This channel has no videos with YouTube's paid-promotion flag."}</div>`;
+    $("#pp-pager").innerHTML = pages > 1 ? `<button type="button" id="pp-prev"${page <= 1 ? " disabled" : ""}>← Previous</button><span>Page ${page} of ${pages}</span><button type="button" id="pp-next"${page >= pages ? " disabled" : ""}>Next →</button>` : "";
+    if (pages > 1) {
+      $("#pp-prev").onclick = () => { page--; draw(); scrollTo(0, body.offsetTop); };
+      $("#pp-next").onclick = () => { page++; draw(); scrollTo(0, body.offsetTop); };
+    }
+  }
+  $("#pp-q").addEventListener("input", (e) => { state.vq = e.target.value; page = 1; draw(); });
+  $("#pp-s").addEventListener("change", (e) => { state.vsort = e.target.value; page = 1; draw(); });
+  draw();
+}
+
 // ---------------------------------------------------------------- links page (Phase 4c)
 
 const LTYPES = {
   sponsor: ["Sponsors", "Sponsor", "Brands paying for the video: \u201csponsored by\u201d next to the link, a sponsor named anywhere in the description (\u201cThis video is sponsored by @opusclip\u201d), a SPONSORS heading, sponsor tracking tags. Promo wording (\u201cuse code\u201d, \u201c% off\u201d, \u201cfree trial\u201d) counts only when YouTube shows the video\u2019s paid-promotion flag; otherwise the link is an affiliate promo offer."],
   affiliate: ["Affiliate", "Affiliate", "Links that pay the creator a commission: amzn.to, ?tag= / ?ref= / ?via=, affiliate networks, \u201cgear I use\u201d, \u201caffiliate link\u201d."],
   coupon: ["Coupons", "Coupon", "Discount and promo codes (\u201cuse code KATE20 for 20% off\u201d), one row per code and brand. The brand comes from the link next to the code, else the sponsor the description names. A code in most of a channel\u2019s videos is a standing deal; a code tied to the creator\u2019s name is usually a paid-per-sale deal."],
+  email: ["Emails", "Email", "Email addresses written in the descriptions, also the hidden forms (“name [at] site [dot] com”). “Own” is the creator’s (in most of their videos, or matching their name); “Someone else” is a guest, sponsor or company. “Business inquiries” means the line around it is about business, collabs, sponsorships or bookings."],
   own: ["Own products", "Own product", "What the creator sells: courses, communities (Skool), stores, newsletters, Patreon, their own website. A site in most of one channel's videos that no other channel uses counts as theirs."],
   booking: ["Booking & leads", "Booking", "Calls, forms and funnels: Calendly, Typeform, Google Forms, \u201cbook a call\u201d, \u201cfree training\u201d, webinars."],
   short: ["Short links", "Short link", "Every short link (bit.ly, tinyurl, geni.us \u2026), whatever its type. Short links are not followed: the words around each one decide its type, shown in the Type column. \u201cUnknown\u201d means nothing nearby says what it is: export them and ask an LLM."],
@@ -514,7 +879,8 @@ const LTYPES = {
   other: ["Other", "Other", "Links no rule matched."],
 };
 const LSUB = { standing: ["In most videos", "In at least a quarter of this channel's descriptions: part of its footer"],
-  self: ["Own profile", "The creator's own profile or channel"], other: ["Someone else", "Another person: guest, collaborator or mention"],
+  self: ["Own", "The creator's own profile, channel or email"],
+  biz: ["Business inquiries", "The line around this email is about business, collabs, sponsorships or bookings"], other: ["Someone else", "Another person: guest, collaborator or mention"],
   hero: ["Hero video", "Linked from 3 or more of this channel's videos"], cross: ["Other tracked channel", "A video or channel of another channel this site tracks"],
   channel: ["Channel link", "A link to a YouTube channel"],
   promo: ["Promo offer", "Promo wording (code, % off, free trial) without the video's paid-promotion flag or a named sponsor: most likely a referral or affiliate deal"],
@@ -783,6 +1149,7 @@ async function render() {
   const page = document.body.dataset.page;
   if (page === "video") return videoDetailPage();
   if (page === "channels") return channelsPage();
+  if (page === "channel") return channelPage();
   if (page === "topics") return topicsPage();
   if (page === "links") return linksPage();
   return videoPage(page);
