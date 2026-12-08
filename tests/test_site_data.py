@@ -105,6 +105,28 @@ class SiteDataTests(unittest.TestCase):
         self.assertEqual(strong[0]["w"][1:3], [2.5, 2.5])
         self.assertIsNone(strong[0]["w"][3])
 
+    def test_promoted(self):
+        promoted = load(self.out, "promoted.json")
+        self.assertEqual([r["id"] for r in promoted], ["hot"])        # has_paid_promotion only
+        self.assertEqual(promoted[0]["tag"], "T")
+        self.assertEqual(load(self.out, "meta.json")["counts"]["promoted"], 1)
+
+    def test_detail_files(self):
+        files = sorted(p.stem for p in (self.out / "videos").glob("*.json"))
+        self.assertEqual(files, ["classic", "hot"])                   # tagged or promoted only
+        d = json.loads((self.out / "videos" / "classic.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(d["s"]), 28)                             # the 28-day series
+        self.assertEqual(d["tag"], "S")
+        self.assertFalse(d["paid"])
+        times = [p[0] for p in d["s"]]
+        self.assertEqual(times, sorted(times))
+        self.assertNotIn("description", d)                            # never published
+
+    def test_stale_detail_files_removed(self):
+        (self.out / "videos" / "old_video.json").write_text("{}", encoding="utf-8")
+        build_site_data.build(self.conn, load_settings(), self.out)
+        self.assertFalse((self.out / "videos" / "old_video.json").exists())
+
     def test_rebuild_is_stable(self):
         first = (self.out / "all_videos.json").read_text(encoding="utf-8")
         build_site_data.build(self.conn, load_settings(), self.out)

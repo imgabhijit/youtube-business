@@ -8,6 +8,11 @@ Files (each list is {"cols": [...], "rows": [[...], ...]} to keep them small):
     evergreen.json         videos tagged evergreen today (+ weeks tagged of 4)
     strong_evergreen.json  videos tagged strong evergreen (+ the 4 weekly scores)
     all_videos.json        every tracked video, compact
+    promoted.json          paid-promotion videos with their most likely promotion link
+    videos/<id>.json       detail for tagged and promoted videos: 28-day snapshot series
+                           and every link in the description, typed
+    links/<type>.json      Phase 4c: one row per site, profile or linked video, per type
+    links/<type>-<n>.json  the links behind those rows (one per channel and URL), loaded on click
 
 Videos refer to their channel by its row number in channels.json ("c").
 Codes used in the JSON: format L/S (long/short); basis c/s/o (channel_norm,
@@ -23,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sqlite3
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -30,6 +36,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import db
+import links as links_mod
 from fetch import ROOT, load_settings, log
 
 FORMAT = {"long": "L", "short": "S"}
@@ -196,6 +203,90 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
                         tc.get("E", 0), tc.get("S", 0), promoted or 0])
     sizes["channels.json"] = write(out, "channels.json", {"cols": ch_cols, "rows": ch_rows})
 
+    # -- promoted (Phase 4b) and description links (Phase 4c) ---------------------
+    # Videos whose creator ticked "includes paid promotion". Their link is the one
+    # most likely to be the promotion (sponsor, then affiliate, short link ...),
+    # falling back to the first link. The description itself is never published:
+    # only the links and the line each one sits on.
+    first = {vid: (link, dom) for vid, link, dom in conn.execute(
+        "SELECT video_id, first_link, first_link_domain FROM videos WHERE has_paid_promotion=1")}
+    promoted_ids = [vid for vid in first if vid in by_id]
+    detail_ids = sorted(set(promoted_ids) | {vid for vid in tags if vid in by_id})
+
+    ch_meta = {r[0]: (r[1], r[2]) for r in channel_rows}
+
+    def desc_rows():
+        for vid, cid, blob in conn.execute(
+                "SELECT video_id, channel_id, description FROM videos WHERE description IS NOT NULL"):
+            if vid not in by_id or cid not in ch_meta:
+                continue
+            _, _, title, pub, _, _, paid = by_id[vid]
+            yield (vid, cid, ch_meta[cid][0], ch_meta[cid][1], db.unpack_text(blob),
+                   latest_views.get(vid), epoch(pub), paid, title)
+
+    analysis = links_mod.analyse(desc_rows(), set(detail_ids))
+    video_owner = dict(conn.execute("SELECT video_id, channel_id FROM videos"))
+    titles = {vid: r[2] for vid, r in by_id.items()}
+    link_out = links_mod.write_site(analysis, out, ch_index, video_owner, titles, write,
+                                  now=now.timestamp())
+    sizes.update(link_out["sizes"])
+
+    def video_links(vid: str) -> list:
+        groups = analysis["per_video"].get(vid, [])
+        return [[pos, g["type"], url, g["label"] if not key.startswith("yt:v:") else
+                 titles.get(key[5:], g["label"]), int(g["short"]), g["sub"], g["line"]]
+                for pos, (typ, key, cid, url) in groups
+                for g in (analysis["occ"][(typ, key, cid, url)],)]
+
+    def promo_link(vid: str) -> tuple:
+        groups = [(pos, analysis["occ"][gk]) for pos, gk in analysis["per_video"].get(vid, [])]
+        g = links_mod.best_link(groups)
+        if g is None:
+            link, dom = first.get(vid, (None, None))
+            return link, dom, None, 0
+        url = next(gk[3] for pos, gk in analysis["per_video"][vid] if analysis["occ"][gk] is g)
+        return url, g["host"], g["type"], int(g["short"])
+
+    pr_cols = ["id", "c", "t", "p", "f", "v", "g1", "g7", "vph", "o", "b", "tag", "link", "dom",
+               "lt", "short"]
+    pr_rows = []
+    promo = {}
+    for vid in promoted_ids:
+        _, cid, title, pub, fmt, _, _ = by_id[vid]
+        o, basis, g1, g7, vph = scores.get(vid, (None, None, None, None, None))
+        promo[vid] = promo_link(vid)
+        pr_rows.append([vid, ch_index[cid], title, epoch(pub), FORMAT.get(fmt, "L"),
+                        latest_views.get(vid), g1, g7, r2(vph), r2(o), BASIS.get(basis),
+                        top_tag(vid), *promo[vid]])
+    sizes["promoted.json"] = write(out, "promoted.json", {"cols": pr_cols, "rows": pr_rows})
+
+    # -- video detail files (Phase 4b): tagged and promoted videos ---------------
+    vdir = out / "videos"
+    if vdir.exists():
+        shutil.rmtree(vdir)          # no stale files for videos no longer listed
+    vdir.mkdir(parents=True)
+    conn.execute("CREATE TEMP TABLE IF NOT EXISTS detail_ids (video_id TEXT PRIMARY KEY)")
+    conn.execute("DELETE FROM detail_ids")
+    conn.executemany("INSERT INTO detail_ids VALUES (?)", [(v,) for v in detail_ids])
+    series: dict[str, list] = {vid: [] for vid in detail_ids}
+    for vid, ts, views, likes, comments in conn.execute("""
+            SELECT s.video_id, s.snap_time, s.views, s.likes, s.comments
+            FROM video_snapshots s JOIN detail_ids d USING (video_id)
+            ORDER BY s.video_id, s.snap_time"""):
+        series[vid].append([epoch(ts), views, likes, comments])
+    detail_bytes = 0
+    for vid in detail_ids:
+        _, cid, title, pub, fmt, live, paid = by_id[vid]
+        o, basis, g1, g7, vph = scores.get(vid, (None, None, None, None, None))
+        link, dom, lt, short = promo.get(vid) or (*first.get(vid, (None, None)), None, 0)
+        detail_bytes += write(vdir, f"{vid}.json", {
+            "id": vid, "c": ch_index[cid], "t": title, "p": epoch(pub), "f": FORMAT.get(fmt, "L"),
+            "live": live, "paid": bool(paid), "link": link, "dom": dom, "lt": lt, "tag": top_tag(vid),
+            "o": r2(o), "b": BASIS.get(basis), "g1": g1, "g7": g7, "vph": r2(vph),
+            "s": series[vid],           # [time, views, likes, comments], last 28 days
+            "links": video_links(vid)})  # [pos, type, url, label, short, sub, line]
+    sizes[f"videos/*.json ({len(detail_ids)} files)"] = detail_bytes
+
     # -- meta -------------------------------------------------------------------
     run = conn.execute("""SELECT finished_at, quota_used, quota_stopped FROM runs
                           WHERE finished_at IS NOT NULL ORDER BY run_id DESC LIMIT 1""").fetchone()
@@ -214,7 +305,8 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
             "SELECT COUNT(DISTINCT substr(snap_time, 1, 10)) FROM video_snapshots").fetchone()[0],
         "quota_used": run[1] if run else None,
         "quota_stopped": bool(run[2]) if run else False,
-        "counts": counts,
+        "counts": {**counts, "promoted": len(pr_rows)},
+        "links": link_out["counts"],
         "thresholds": {
             "trending": settings["trending"]["ratio_min"],
             "rising": settings["rising"]["ratio_min"],
@@ -224,7 +316,8 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
         },
     }
     sizes["meta.json"] = write(out, "meta.json", meta)
-    return {"sizes": sizes, "counts": counts, "videos": len(rows_all), "score_date": score_date}
+    return {"sizes": sizes, "counts": {**counts, "promoted": len(pr_rows)},
+            "videos": len(rows_all), "score_date": score_date}
 
 
 def main() -> int:

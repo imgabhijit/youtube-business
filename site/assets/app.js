@@ -18,6 +18,8 @@ const NAV = [
   ["rising", "rising.html", "Rising", "rising"],
   ["evergreen", "evergreen.html", "Evergreen", "evergreen"],
   ["strong", "strong-evergreen.html", "Strong evergreen", "strong_evergreen"],
+  ["promoted", "promoted.html", "Promoted", "promoted"],
+  ["links", "links.html", "Links", null],
   ["videos", "videos.html", "All videos", null],
   ["channels", "channels.html", "Channels", null],
   ["topics", "topics.html", "Topics", null],
@@ -38,6 +40,7 @@ const COLS = {
   weeks: ["weeks", "Weeks tagged", (r) => `${r.weeks ?? 0} of 4`, "m"],
   w: ["w", "Weekly scores (now, −1, −2, −3 wk)", (r) => weekly(r.w), "m"],
   fmt: ["f", "Format", (r) => (r.f === "S" ? "Short" : "Long"), "m"],
+  link: ["link", "Promotion link", (r) => linkCell(r.link, r.dom) + (r.lt ? `<div>${typeBadge(r.lt, r.short)}</div>` : ""), "m link"],
 };
 
 const PAGES = {
@@ -49,6 +52,8 @@ const PAGES = {
     cols: ["thumb", "title", "ageMo", "views", "g7", "g1", "o", "weeks", "b"], gain: "g7" },
   strong: { file: "strong_evergreen.json", h: "Strong evergreen", blurb: "Evergreen in at least 3 of the last 4 weekly checks: old videos that keep winning. Starts once 28 days of data exist.",
     cols: ["thumb", "title", "ageMo", "views", "g7", "g1", "o", "w", "b"], gain: "g7", tie: true },
+  promoted: { file: "promoted.json", h: "Promoted", blurb: "Videos whose creator declared paid promotion, with the description link most likely to be the promotion (a sponsor link first, then affiliate, short link, booking, own product). Creators who don't tick the box are not listed. The summary shows which sites appear most, across how many channels; the Links page has every link.",
+    cols: ["thumb", "title", "age", "views", "g1", "vph", "o", "link"], gain: "g7", promoted: true },
   videos: { file: "all_videos.json", h: "All videos", blurb: "Every tracked video. Near-misses are marked: within 80% of the score a tag needs, or a passing score held back by the 1,000-view floor.",
     cols: ["thumb", "title", "age", "views", "g1", "g7", "o"], gain: "g7", all: true },
 };
@@ -99,7 +104,12 @@ function titleCell(r) {
   else if (r.o != null && r.o >= 0.8 * threshold(r))
     badge = `<span class="tag near" title="Within 80% of the score this tag needs">near ${TAG[bucketTag(r)]}</span>`;
   return `<a href="${yt(r.id)}" target="_blank" rel="noopener" title="${esc(r.t)}">${esc(r.t)}</a>
-    <div class="sub"><a href="videos.html?channel=${encodeURIComponent(ch.id || "")}">${esc(ch.name || "")}</a>${r.f === "S" ? '<span class="fmt">Short</span>' : ""}${badge}</div>`;
+    <div class="sub"><a href="videos.html?channel=${encodeURIComponent(ch.id || "")}">${esc(ch.name || "")}</a></div>
+    <div class="badges">${r.f === "S" ? '<span class="fmt">Short</span>' : ""}${badge}<a class="det" href="video.html?id=${encodeURIComponent(r.id)}" target="_blank" rel="noopener" title="Open metrics and the 28-day chart in a new tab">Details ↗</a></div>`;
+}
+function linkCell(link, dom) {
+  if (!link || !/^https?:\/\//i.test(link)) return dash();
+  return `<a href="${esc(link)}" target="_blank" rel="noopener nofollow" title="${esc(link)}">${esc(dom || link)}</a>`;
 }
 function bucketTag(r) {
   const t = META.thresholds, d = ageDays(r.p);
@@ -185,7 +195,7 @@ function channelMatch(ch, s) {
 
 // ---------------------------------------------------------------- video list pages
 
-const VIDEO_DEFAULTS = { q: "", niche: "", lang: "", country: "", format: "", channel: "", age: "", basis: "", sort: "o" };
+const VIDEO_DEFAULTS = { q: "", niche: "", lang: "", country: "", format: "", channel: "", age: "", basis: "", domain: "", sort: "o" };
 
 async function videoPage(key) {
   const cfg = PAGES[key];
@@ -212,7 +222,7 @@ async function videoPage(key) {
   function draw() {
     const [lo, hi] = state.age ? state.age.split("-").map((x) => (x === "" ? Infinity : +x)) : [null, null];
     const q = state.q.trim().toLowerCase();
-    const list = rows.filter((r) => {
+    const base = rows.filter((r) => {
       const ch = CHANNELS[r.c];
       if (!ch || !channelMatch(ch, state)) return false;
       if (state.format && r.f !== state.format) return false;
@@ -221,6 +231,8 @@ async function videoPage(key) {
       if (q && !r.tl.includes(q)) return false;
       return true;
     });
+    if (cfg.promoted) drawDomains(base);
+    const list = state.domain ? base.filter((r) => (r.dom || "(no link)") === state.domain) : base;
     const key = { o: "o", g1: "g1", g7: "g7", per1k: "per1k", views: "v" }[state.sort] || "o";
     list.sort((a, b) => {
       const x = a[key], y = b[key];
@@ -253,13 +265,36 @@ async function videoPage(key) {
         ${opt("o", "Outlier score", state.sort)}${opt("g1", "Gain, 24 h", state.sort)}${opt("g7", "Gain, 7 days", state.sort)}
         ${opt("per1k", "Gain per 1,000 subscribers", state.sort)}${cfg.all ? opt("views", "Total views", state.sort) : ""}
       </select></label></div>
+    ${cfg.promoted ? '<div id="domains" class="domains"></div>' : ""}
     <div id="results"></div>
     <p class="note">Outlier = this video's measure ÷ its channel's norm for the same age and format. Raw gains are shown beside every ratio.</p>`;
+  // Promoted: which sites appear most (videos, channels, 7-day gain); click to filter.
+  function drawDomains(base) {
+    const by = new Map();
+    for (const r of base) {
+      const d = r.dom || "(no link)";
+      const e = by.get(d) || { d, n: 0, ch: new Set(), g7: 0 };
+      e.n++; e.ch.add(r.c); e.g7 += r.g7 || 0;
+      by.set(d, e);
+    }
+    const top = [...by.values()].sort((a, b) => b.ch.size - a.ch.size || b.n - a.n).slice(0, 24);
+    $("#domains").innerHTML = `<div class="sub" style="margin-bottom:6px">Most common promotion links (by number of channels). Click one to filter. <a href="links.html">Every site, sponsor and product: Links page →</a></div>
+      <div class="chips">${top.map((e) => `<button type="button" class="dchip${state.domain === e.d ? " on" : ""}" data-d="${esc(e.d)}">
+        <b>${esc(e.d)}</b> ${e.n} videos · ${e.ch.size} ch${e.g7 ? ` · ${gain(e.g7)} 7 d` : ""}</button>`).join("")}
+        ${state.domain ? `<button type="button" class="dchip clear" data-d="">Clear site filter ×</button>` : ""}</div>`;
+    for (const btn of document.querySelectorAll("#domains .dchip")) {
+      btn.addEventListener("click", () => {
+        state.domain = state.domain === btn.dataset.d ? "" : btn.dataset.d;
+        state.page = 1; writeState(state, VIDEO_DEFAULTS); draw();
+      });
+    }
+  }
+
   bindFilters(state, VIDEO_DEFAULTS, draw);
   draw();
 }
 
-const COLS_LABEL = { age: "Age", views: "Views", g1: "24 h", g7: "7 d", vph: "VPH", o: "Outlier", b: "", weeks: "Weeks", w: "Weekly", f: "" };
+const COLS_LABEL = { age: "Age", views: "Views", g1: "24 h", g7: "7 d", vph: "VPH", o: "Outlier", b: "", weeks: "Weeks", w: "Weekly", f: "", link: "Link" };
 
 function emptyText(key) {
   const days = META?.snapshot_days ?? 0;
@@ -354,12 +389,389 @@ async function topicsPage() {
     </div>`).join("")}</div>`;
 }
 
+// ---------------------------------------------------------------- video detail page (section 9A)
+
+async function videoDetailPage() {
+  const id = new URLSearchParams(location.search).get("id") || "";
+  $("#app").innerHTML = header("") + `<main class="wrap"><p class="loading">Loading video…</p></main>`;
+  const main = $("main");
+  let d = null, row = null;
+  try { d = await getJSON(`videos/${encodeURIComponent(id)}.json`); }
+  catch {
+    // Untagged, unpromoted videos have no detail file: show their All-videos row.
+    try { row = objects(await getJSON("all_videos.json")).find((r) => r.id === id) || null; } catch { /* none */ }
+  }
+  if (!d && !row) { main.innerHTML = `<div class="empty">This video is not tracked (or the ID is wrong).</div>`; return; }
+  const v = d || row;
+  const ch = CHANNELS[v.c] || {};
+  const s = d ? d.s : [];
+  const last = s.length ? s[s.length - 1] : null;
+  const views = last ? last[1] : v.v;
+  const likes = last ? last[2] : null, comments = last ? last[3] : null;
+  const pubDate = new Date(v.p * 1000).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium" });
+  const ageNowDays = ageDays(v.p);
+  const hoursLive = last ? Math.max(1, (last[0] - v.p) / 3600) : Math.max(1, ageNowDays * 24);
+
+  // Views at the snapshot nearest to a given age (within half a day), if any.
+  const viewsAtAge = (days) => {
+    let best = null;
+    for (const [t, vw] of s) {
+      const off = Math.abs((t - v.p) / 86400 - days);
+      if (off <= 0.5 && (!best || off < best[0])) best = [off, vw];
+    }
+    return best ? best[1] : null;
+  };
+  const first7 = ageNowDays <= 28.5 ? viewsAtAge(7) : null;
+  const first28 = ageNowDays <= 28.5 ? viewsAtAge(28) : null;
+  const engagement = views && likes != null ? ((likes + (comments || 0)) / views) * 100 : null;
+  const g1 = v.g1, vph = d ? d.vph : (g1 != null ? g1 / 24 : null);
+
+  const TABS = {
+    "24h": { label: "24 h", views: g1, vph: g1 != null ? g1 / 24 : (ageNowDays < 1 ? vph : null),
+      note: g1 == null ? (ageNowDays < 1 ? "Day 1: views since upload" : "Needs two daily snapshots") : "Views gained in the last 24 hours" },
+    "7d": { label: "First 7 days", views: first7, vph: first7 != null ? first7 / 168 : null,
+      note: first7 == null ? "Only for videos tracked when 7 days old, while under 28 days old" : "Views at age 7 days" },
+    "28d": { label: "First 28 days", views: first28, vph: first28 != null ? first28 / 672 : null,
+      note: first28 == null ? "Only on the day a tracked video turns 28 days old" : "Views at age 28 days" },
+    all: { label: "All time", views, vph: views != null ? views / hoursLive : null, note: "Since upload" },
+  };
+  let tab = "all";
+  const tile = (k, val, h = "") => `<div class="tile"><div class="k">${k}</div><div class="v">${val}</div>${h ? `<div class="h">${h}</div>` : ""}</div>`;
+
+  main.innerHTML = `<div class="vd">
+      <a href="${yt(v.id)}" target="_blank" rel="noopener"><img alt="" src="https://i.ytimg.com/vi/${encodeURIComponent(v.id)}/mqdefault.jpg"></a>
+      <div><h1><a href="${yt(v.id)}" target="_blank" rel="noopener" style="text-decoration:none">${esc(v.t)}</a></h1>
+        <div class="sub"><a href="videos.html?channel=${encodeURIComponent(ch.id || "")}">${esc(ch.name || "")}</a> · published ${pubDate} (${age(v.p)} ago)
+          ${v.f === "S" ? '<span class="fmt">Short</span>' : ""}${v.tag ? `<span class="tag">${TAG[v.tag]}</span>` : ""}</div>
+        ${d && d.paid ? `<div class="promo">Includes paid promotion (declared by the creator). Most likely promotion link: ${d.link ? linkCell(d.link, d.link) + " " + (d.lt ? typeBadge(d.lt) : "") : "none"}</div>` : ""}
+      </div></div>
+    <div class="tabs">${Object.entries(TABS).map(([k, t]) => `<button type="button" data-t="${k}" class="${k === tab ? "on" : ""}">${t.label}</button>`).join("")}</div>
+    <div class="tiles" id="tiles"></div>
+    <div class="chartbox"><div class="sub" style="margin-bottom:8px">Views per hour, by day (last 28 days of tracking)</div><div id="chart"></div></div>
+    ${d && d.links && d.links.length ? `<h2 class="h2">Links in the description (${d.links.length})</h2>
+      <table class="tbl lk"><thead><tr><th class="l">#</th><th class="l">Type</th><th class="l">Link</th><th class="l">Text around it</th></tr></thead><tbody>
+      ${d.links.map(([pos, t, url, label, short, sub, line]) => `<tr><td class="l dim">${pos}</td><td class="l">${typeBadge(t, short)}${sub ? `<div>${subBadge(sub)}</div>` : ""}</td>
+        <td class="l">${t === "youtube" || url.startsWith("@") ? esc(label) + "<br>" : ""}${url.startsWith("@") ? "" : linkCell(url, url)}</td><td class="l line">${esc(line)}</td></tr>`).join("")}
+      </tbody></table>` : ""}
+    <p class="note">${d ? "" : "Only a summary is available for this video: detail with the chart is kept for tagged and promoted videos. "}Statistics are kept for 28 days, so there is no lifetime curve.</p>`;
+
+  function drawTiles() {
+    const t = TABS[tab];
+    $("#tiles").innerHTML = [
+      tile(`Views · ${t.label}`, t.views == null ? dash() : t.views.toLocaleString("en-IN"), t.note),
+      tile(`Views/hour · ${t.label}`, t.vph == null ? dash() : num(t.vph)),
+      tile("Outlier", v.o == null ? dash() : `${v.o.toFixed(1)}×`, v.b ? BASIS[v.b] : "Not scored yet"),
+      tile("Engagement", engagement == null ? dash() : `${engagement.toFixed(2)}%`, "(likes + comments) ÷ views"),
+      tile("Views now", num(views)),
+      tile("Likes", likes == null ? dash() : num(likes), likes == null && d ? "Hidden by the creator" : ""),
+      tile("Comments", comments == null ? dash() : num(comments)),
+      tile("7-day gain", gain(v.g7)),
+    ].join("");
+    for (const b of document.querySelectorAll(".tabs button")) b.classList.toggle("on", b.dataset.t === tab);
+  }
+  for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => { tab = b.dataset.t; drawTiles(); });
+  drawTiles();
+
+  // One point per day: views gained since the previous snapshot ÷ hours between them.
+  const points = [];
+  if (s.length && (s[0][0] - v.p) / 3600 <= 36) points.push([s[0][0], s[0][1] / Math.max(1, (s[0][0] - v.p) / 3600)]);
+  for (let i = 1; i < s.length; i++) {
+    const h = (s[i][0] - s[i - 1][0]) / 3600;
+    if (h > 0) points.push([s[i][0], Math.max(0, (s[i][1] - s[i - 1][1]) / h)]);
+  }
+  const box = $("#chart");
+  if (points.length < 2) { box.innerHTML = `<div class="dim">${d ? "The chart needs at least two daily snapshots." : "No chart for this video."}</div>`; return; }
+  if (!window.Chart) { box.innerHTML = `<div class="dim">The chart library could not load.</div>`; return; }
+  box.innerHTML = `<canvas></canvas>`;
+  const css = getComputedStyle(document.documentElement);
+  const accent = css.getPropertyValue("--accent").trim(), muted = css.getPropertyValue("--muted").trim(), line = css.getPropertyValue("--line").trim();
+  new window.Chart($("canvas", box), {
+    type: "line",
+    data: {
+      labels: points.map(([t]) => new Date(t * 1000).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" })),
+      datasets: [{ data: points.map(([, y]) => Math.round(y * 10) / 10), borderColor: accent, backgroundColor: accent + "33", fill: true, tension: 0.25, pointRadius: 3 }],
+    },
+    options: {
+      maintainAspectRatio: false, plugins: { legend: { display: false } },
+      scales: { x: { ticks: { color: muted }, grid: { color: line } },
+        y: { beginAtZero: true, ticks: { color: muted, callback: (x) => compact.format(x) }, grid: { color: line } } },
+    },
+  });
+}
+
+
+// ---------------------------------------------------------------- links page (Phase 4c)
+
+const LTYPES = {
+  sponsor: ["Sponsors", "Sponsor", "Brands paying for the video: \u201csponsored by\u201d next to the link, a sponsor named anywhere in the description (\u201cThis video is sponsored by @opusclip\u201d), a SPONSORS heading, sponsor tracking tags. Promo wording (\u201cuse code\u201d, \u201c% off\u201d, \u201cfree trial\u201d) counts only when YouTube shows the video\u2019s paid-promotion flag; otherwise the link is an affiliate promo offer."],
+  affiliate: ["Affiliate", "Affiliate", "Links that pay the creator a commission: amzn.to, ?tag= / ?ref= / ?via=, affiliate networks, \u201cgear I use\u201d, \u201caffiliate link\u201d."],
+  own: ["Own products", "Own product", "What the creator sells: courses, communities (Skool), stores, newsletters, Patreon, their own website. A site in most of one channel's videos that no other channel uses counts as theirs."],
+  booking: ["Booking & leads", "Booking", "Calls, forms and funnels: Calendly, Typeform, Google Forms, \u201cbook a call\u201d, \u201cfree training\u201d, webinars."],
+  short: ["Short links", "Short link", "Every short link (bit.ly, tinyurl, geni.us \u2026), whatever its type. Short links are not followed: the words around each one decide its type, shown in the Type column. \u201cUnknown\u201d means nothing nearby says what it is: export them and ask an LLM."],
+  youtube: ["Hero videos", "YouTube", "Videos, playlists and channels linked from descriptions. A video linked from 3+ of a channel's videos is a hero video: the one it keeps pushing."],
+  people: ["People", "People", "Social profiles, pages, groups and @mentions, grouped by network and kind (Instagram profiles, Facebook groups, LinkedIn company pages, Telegram channels, @mentions …). Open a group to list its profiles, most used first; open a profile to see the videos linking it. The creator's own profiles (in most of their videos, or matching their name) are marked apart from other people: guests and collaborators."],
+  other: ["Other", "Other", "Links no rule matched."],
+};
+const LSUB = { standing: ["In most videos", "In at least a quarter of this channel's descriptions: part of its footer"],
+  self: ["Own profile", "The creator's own profile or channel"], other: ["Someone else", "Another person: guest, collaborator or mention"],
+  hero: ["Hero video", "Linked from 3 or more of this channel's videos"], cross: ["Other channel's video", "A video from another tracked channel"],
+  channel: ["Channel link", "A link to a YouTube channel"],
+  promo: ["Promo offer", "Promo wording (code, % off, free trial) without the video's paid-promotion flag or a named sponsor: most likely a referral or affiliate deal"],
+  afftrack: ["Affiliate-tracked", "The description names this brand as the video's sponsor, and the link also carries affiliate tracking (?via=, ?ref= ...)"] };
+function typeBadge(t, short) {
+  const lab = t === "short" ? "Short link · unknown" : (LTYPES[t] || [t, t])[1] + (short ? " · short link" : "");
+  return `<span class="lt lt-${esc(t)}">${esc(lab)}</span>`;
+}
+function subBadge(sub) {
+  return sub.split(",").filter(Boolean).map((x) => `<span class="ls" title="${esc((LSUB[x] || ["", ""])[1])}">${esc((LSUB[x] || [x])[0])}</span>`).join("");
+}
+
+const LINK_DEFAULTS = { tab: "sponsor", q: "", sub: "", sort: "channels", item: "", period: "", group: "",
+  niche: "", lang: "", country: "", channel: "" };
+const PERIODS = [["", "All time"], ["30", "Last 30 days"], ["90", "Last 90 days"], ["365", "Last 12 months"]];
+const PERIOD_IDX = { 30: 0, 90: 1, 365: 2 };
+const NETS = { instagram: "Instagram", x: "X (Twitter)", tiktok: "TikTok", facebook: "Facebook", linkedin: "LinkedIn",
+  threads: "Threads", telegram: "Telegram", whatsapp: "WhatsApp", discord: "Discord", snapchat: "Snapchat",
+  pinterest: "Pinterest", twitch: "Twitch", reddit: "Reddit", bluesky: "Bluesky", medium: "Medium", substack: "Substack" };
+const KINDS = { profiles: "profiles", posts: "posts", groups: "groups", channels: "channels", companies: "company pages",
+  communities: "communities", servers: "servers", newsletters: "newsletters & blogs", contacts: "contact links",
+  short: "profiles behind short links", other: "other links" };
+function groupLabel(g) {
+  if (g === "@:mentions") return "@mentions";
+  const [net, kind] = g.split(":");
+  return `${NETS[net] || net} · ${KINDS[kind] || kind}`;
+}
+const periodName = (p) => (PERIODS.find(([k]) => k === p) || PERIODS[0])[1].toLowerCase();
+const chanFiltered = (s) => !!(s.niche || s.lang || s.country || s.channel);
+
+// An item's counts for the chosen period and channels, added up from its
+// per-channel breakdown `cs`: [channel, latest, then videos, views, paid for
+// all time, 30, 90 and 365 days]. null when nothing is left.
+function linkItemView(r, s) {
+  const o = 2 + 3 * (PERIOD_IDX[s.period] == null ? 0 : PERIOD_IDX[s.period] + 1);
+  let videos = 0, views = 0, paid = 0, channels = 0, last = 0;
+  for (const e of r.cs || []) {
+    if (!e[o] || !channelMatch(CHANNELS[e[0]] || {}, s)) continue;
+    videos += e[o]; views += e[o + 1]; paid += e[o + 2]; channels += 1; last = Math.max(last, e[1]);
+  }
+  return videos ? { ...r, videos, views, paid, channels, last } : null;
+}
+// A row (one URL in one channel) for the chosen period and channels, or null.
+function linkRowView(r, s) {
+  if (!channelMatch(CHANNELS[r.c] || {}, s)) return null;
+  const wi = PERIOD_IDX[s.period];
+  if (wi == null || !r.w) return r;
+  return r.w[wi][0] ? { ...r, n: r.w[wi][0], paid: r.w[wi][1] } : null;
+}
+function filterNote(s) {
+  const parts = [];
+  if (s.period) parts.push(periodName(s.period));
+  if (s.niche) parts.push(s.niche);
+  if (s.lang) parts.push(s.lang);
+  if (s.country) parts.push(s.country);
+  if (s.channel) parts.push((CH_BY_ID[s.channel] || {}).name || s.channel);
+  return parts.join(" · ");
+}
+
+async function linksPage() {
+  const state = readState(LINK_DEFAULTS);
+  if (!LTYPES[state.tab]) state.tab = "sponsor";
+  const counts = META.links || {};
+  $("#app").innerHTML = header("links") + `<main class="wrap"><h1>Links</h1>
+    <p class="blurb">Every link and @mention in the tracked videos' descriptions, sorted into types by the link itself and the words around it. Short links are never opened. Rows count each site once per type; click one to see every link behind it, then copy or download them (for example, to ask an LLM what a group of bit.ly links promotes).</p>
+    <div class="tabs" id="ltabs">${Object.entries(LTYPES).map(([k, [h]]) => `<button type="button" data-t="${k}" class="${k === state.tab ? "on" : ""}">${h}${counts[k] != null ? ` <span class="n">${counts[k].toLocaleString("en-IN")}</span>` : ""}</button>`).join("")}</div>
+    <div id="lbody"><p class="loading">Loading…</p></div></main>`;
+  // Switching tabs keeps the period and channel filters, and clears the rest.
+  const KEEP = ["period", "niche", "lang", "country", "channel"];
+  for (const b of document.querySelectorAll("#ltabs button")) b.addEventListener("click", () => {
+    const kept = Object.fromEntries(KEEP.map((k) => [k, state[k]]));
+    Object.assign(state, LINK_DEFAULTS, kept, { tab: b.dataset.t, page: 1 }); writeState(state, LINK_DEFAULTS);
+    for (const x of document.querySelectorAll("#ltabs button")) x.classList.toggle("on", x === b);
+    show();
+  });
+  const cache = {};
+  const load = (name) => (cache[name] ||= getJSON(`links/${name}.json`));
+  const set = (k, v, redraw) => { state[k] = v; state.page = 1; writeState(state, LINK_DEFAULTS); redraw(); };
+
+  function periodChannelFilters() {
+    return `<select id="f-period" aria-label="Period" title="Count only videos published in this period">${PERIODS.map(([k, l]) => opt(k, l, state.period)).join("")}</select>
+      <select id="f-niche" aria-label="Niche">${opt("", "All niches", state.niche)}${uniq(CHANNELS.map((c) => c.niche)).map((n) => opt(n, n, state.niche)).join("")}</select>
+      <select id="f-lang" aria-label="Language">${opt("", "All languages", state.lang)}${uniq(CHANNELS.map((c) => c.lang)).map((n) => opt(n, n, state.lang)).join("")}</select>
+      <select id="f-country" aria-label="Country">${opt("", "All countries", state.country)}${uniq(CHANNELS.map((c) => c.country)).map((n) => opt(n, n, state.country)).join("")}</select>
+      <select id="f-channel" aria-label="Channel">${opt("", "All channels", state.channel)}${[...CHANNELS].sort((a, b) => a.name.localeCompare(b.name)).map((c) => opt(c.id, c.name, state.channel)).join("")}</select>`;
+  }
+  function bindPeriodChannel(redraw) {
+    for (const k of ["period", "niche", "lang", "country", "channel"])
+      $(`#f-${k}`)?.addEventListener("change", (e) => set(k, e.target.value, redraw));
+  }
+
+  async function show() {
+    const box = $("#lbody");
+    box.innerHTML = `<p class="loading">Loading…</p>`;
+    let data;
+    try { data = await load(state.tab); } catch (e) { box.innerHTML = `<div class="empty">No link data yet (${esc(e.message)}).</div>`; return; }
+    if (state.item) return showItem(data);
+    const all = objects(data);
+    const subs = uniq(all.flatMap((r) => (r.subs || "").split(",")));
+    const grouped = state.tab === "people";
+    const [h, , blurb] = LTYPES[state.tab];
+    box.innerHTML = `<p class="blurb">${blurb}</p><p id="crumb"></p>
+      <div class="filters"><input type="search" id="f-q" placeholder="Search ${esc(h.toLowerCase())}" value="${esc(state.q)}" aria-label="Search">
+        ${periodChannelFilters()}
+        ${subs.length ? `<select id="f-sub" aria-label="Marker">${opt("", "Any marker", state.sub)}${subs.map((x) => opt(x, (LSUB[x] || [x])[0], state.sub)).join("")}</select>` : ""}
+        <button id="f-reset" type="button">Reset</button>
+        <button id="dl-tab" type="button" title="Every link in this tab that passes the filters, one row per channel and URL">Download tab (.csv)</button></div>
+      <div class="bar"><span id="count"></span><label>Sort by <select id="f-sort">
+        ${opt("channels", grouped && !state.group ? "Profiles / items" : "Channels", state.sort)}${opt("videos", grouped && !state.group ? "Uses" : "Videos", state.sort)}${opt("views", "Views", state.sort)}${opt("last", "Latest use", state.sort)}${opt("paid", "Declared paid promotion", state.sort)}
+      </select></label></div><div id="results"></div>`;
+
+    function drawGroups(list) {
+      // People: one row per network and kind (Instagram profiles, Facebook groups, @mentions ...).
+      const by = {};
+      for (const r of list) {
+        const key = r.group || "other:other";
+        const g = (by[key] ||= { group: key, channels: 0, self: 0, other: 0, videos: 0, views: 0, paid: 0, last: 0 });
+        g.channels += 1; g.videos += r.videos; g.views += r.views; g.paid += r.paid; g.last = Math.max(g.last, r.last);
+        const ss = (r.subs || "").split(",");
+        if (ss.includes("self")) g.self += 1;
+        if (ss.includes("other")) g.other += 1;
+      }
+      const k = state.sort;      // "channels" here means profiles / items, "videos" means uses
+      const groups = Object.values(by).sort((a, b) => b[k] - a[k] || b.channels - a.channels || b.videos - a.videos);
+      const note = filterNote(state);
+      $("#count").textContent = `${groups.length} groups · ${list.length.toLocaleString("en-IN")} profiles, pages and mentions${note ? " · " + note : ""}`;
+      $("#results").innerHTML = groups.length ? `<table class="tbl"><thead><tr><th class="l">Group</th><th>Profiles / items</th>
+          <th title="The creator's own (in most of their videos, or matching their name). A profile can be someone's own and a guest on another channel, so Own + Someone else can exceed the total.">Own</th><th title="Guests, collaborators and other people">Someone else</th>
+          <th title="Videos using them, summed over the group's items">Uses</th><th title="Views of those videos, summed over the group's items">Views</th><th>Latest use</th><th title="Uses in videos where the creator declared paid promotion">Declared paid</th></tr></thead><tbody>
+        ${groups.map((g) => `<tr><td class="l"><a href="#" class="grp" data-g="${esc(g.group)}"><b>${esc(groupLabel(g.group))}</b></a></td>
+          <td class="m" data-k="Items">${num(g.channels)}</td><td class="m" data-k="Own">${num(g.self)}</td><td class="m" data-k="Someone else">${num(g.other)}</td>
+          <td class="m" data-k="Uses">${num(g.videos)}</td><td class="m" data-k="Views">${num(g.views)}</td><td class="m" data-k="Latest">${g.last ? age(g.last) + " ago" : dash()}</td>
+          <td class="m${g.paid ? "" : " blank"}" data-k="Paid">${g.paid ? num(g.paid) : dash()}</td></tr>`).join("")}</tbody></table>`
+        : `<div class="empty">Nothing matches.</div>`;
+      for (const a of document.querySelectorAll("#results a.grp")) a.addEventListener("click", (e) => {
+        e.preventDefault(); state.group = a.dataset.g; state.page = 1; state.sort = "channels"; writeState(state, LINK_DEFAULTS); window.scrollTo({ top: 0 }); show();
+      });
+    }
+
+    function draw() {
+      const q = state.q.trim().toLowerCase();
+      const items = all.map((r) => linkItemView(r, state)).filter(Boolean);
+      let list = items.filter((r) => (!q || String(r.label).toLowerCase().includes(q) || r.key.toLowerCase().includes(q)) &&
+        (!state.sub || (r.subs || "").split(",").includes(state.sub)));
+      $("#crumb").innerHTML = grouped && state.group ? `<a href="#" id="to-groups">← All people groups</a> · <b>${esc(groupLabel(state.group))}</b>` : "";
+      $("#to-groups")?.addEventListener("click", (e) => { e.preventDefault(); state.group = ""; state.page = 1; writeState(state, LINK_DEFAULTS); show(); });
+      if (grouped && !state.group && !q) return drawGroups(list);
+      if (grouped && state.group && !q) list = list.filter((r) => (r.group || "other:other") === state.group);
+      const k = state.sort;
+      list.sort((a, b) => (b[k] ?? 0) - (a[k] ?? 0) || b.channels - a.channels || b.videos - a.videos);
+      const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+      state.page = Math.min(state.page, pages);
+      const slice = list.slice((state.page - 1) * PAGE_SIZE, state.page * PAGE_SIZE);
+      const note = filterNote(state);
+      $("#count").textContent = `${list.length.toLocaleString("en-IN")} of ${all.length.toLocaleString("en-IN")}${note ? " · " + note + " (counts are for these filters)" : ""}`;
+      $("#results").innerHTML = list.length ? `<table class="tbl"><thead><tr><th class="l">${state.tab === "youtube" ? "Linked video, playlist or channel" : state.tab === "people" ? "Profile or mention" : "Site"}</th>
+          <th>Channels</th><th>Videos</th><th>Views</th><th>Latest use</th><th title="Videos where the creator declared paid promotion">Declared paid</th><th class="l">Markers</th></tr></thead><tbody>
+        ${slice.map((r) => `<tr><td class="l"><a href="#" class="item" data-k="${esc(r.key)}"><b>${esc(r.label)}</b></a>
+            <div class="sub">${r.urls.toLocaleString("en-IN")} distinct link${r.urls === 1 ? "" : "s"}${r.short && state.tab !== "short" ? ` · ${r.short} via short links` : ""}${q && grouped && r.group ? ` · ${esc(groupLabel(r.group))}` : ""}</div></td>
+          <td class="m" data-k="Channels">${r.channels}</td><td class="m" data-k="Videos">${num(r.videos)}</td><td class="m" data-k="Views">${num(r.views)}</td>
+          <td class="m" data-k="Latest">${r.last ? age(r.last) + " ago" : dash()}</td><td class="m${r.paid ? "" : " blank"}" data-k="Paid">${r.paid ? num(r.paid) : dash()}</td>
+          <td class="l">${subBadge(r.subs || "")}</td></tr>`).join("")}</tbody></table>
+        ${pages > 1 ? `<div class="pager"><button id="pg-prev" ${state.page <= 1 ? "disabled" : ""}>← Prev</button> Page ${state.page} of ${pages} <button id="pg-next" ${state.page >= pages ? "disabled" : ""}>Next →</button></div>` : ""}`
+        : `<div class="empty">Nothing matches${note ? " for " + esc(note) : ""}.</div>`;
+      for (const a of document.querySelectorAll("#results a.item")) a.addEventListener("click", (e) => {
+        e.preventDefault(); state.item = a.dataset.k; writeState(state, LINK_DEFAULTS); window.scrollTo({ top: 0 }); show();
+      });
+      const go = (d) => { state.page += d; writeState(state, LINK_DEFAULTS); draw(); window.scrollTo({ top: 0 }); };
+      $("#pg-prev")?.addEventListener("click", () => go(-1));
+      $("#pg-next")?.addEventListener("click", () => go(1));
+    }
+    let timer;
+    $("#f-q").addEventListener("input", (e) => { clearTimeout(timer); timer = setTimeout(() => set("q", e.target.value, draw), 150); });
+    $("#f-sort").addEventListener("change", (e) => set("sort", e.target.value, draw));
+    $("#f-sub")?.addEventListener("change", (e) => set("sub", e.target.value, draw));
+    bindPeriodChannel(draw);
+    $("#f-reset").addEventListener("click", () => { location.href = `${location.pathname}?tab=${state.tab}${state.group ? "&group=" + encodeURIComponent(state.group) : ""}`; });
+    $("#dl-tab").addEventListener("click", async (e) => {
+      e.target.disabled = true; e.target.textContent = "Preparing…";
+      const parts = await Promise.all(Array.from({ length: data.buckets }, (_, i) => load(`${state.tab}-${i}`)));
+      const keys = state.group && grouped ? new Set(all.filter((r) => (r.group || "other:other") === state.group).map((r) => r.key)) : null;
+      const rows = parts.flatMap(objects).filter((r) => !keys || keys.has(r.key)).map((r) => linkRowView(r, state)).filter(Boolean);
+      download(`links-${state.tab}${state.group ? "-" + state.group.replace(/\W+/g, "_") : ""}.csv`, toCSV(rows), "text/csv");
+      e.target.disabled = false; e.target.textContent = "Download tab (.csv)";
+    });
+    draw();
+  }
+
+  async function showItem(data) {
+    const box = $("#lbody");
+    const item = objects(data).find((r) => r.key === state.item);
+    if (!item) { state.item = ""; writeState(state, LINK_DEFAULTS); return show(); }
+    const allRows = objects(await load(`${state.tab}-${item.bucket}`)).filter((r) => r.key === state.item);
+    box.innerHTML = `<p><a href="#" id="back">← ${state.group ? esc(groupLabel(state.group)) : "All " + esc(LTYPES[state.tab][0].toLowerCase())}</a></p>
+      <h2 class="h2">${esc(item.label)} <span class="dim" style="font-weight:400">· ${esc(LTYPES[state.tab][0])}</span></h2>
+      <p class="blurb" id="iblurb"></p>
+      <div class="filters">${periodChannelFilters()}
+        <button type="button" id="cp">Copy for an LLM</button><button type="button" id="dl-txt">Download .txt</button><button type="button" id="dl-csv">Download .csv</button>
+        <span id="cp-msg" class="dim"></span></div>
+      <div id="results"></div>`;
+    const visible = () => allRows.map((r) => linkRowView(r, state)).filter(Boolean).sort((a, b) => b.n - a.n || b.p - a.p);
+    function draw() {
+      const list = visible();
+      const nCh = new Set(list.map((r) => r.c)).size;
+      const note = filterNote(state);
+      $("#iblurb").textContent = `${list.length.toLocaleString("en-IN")} distinct links from ${nCh} channel${nCh === 1 ? "" : "s"}${note ? " · " + note : ""}. Each row is one link in one channel, with the text around it in the newest video that has it.`;
+      $("#results").innerHTML = list.length ? `<table class="tbl lk"><thead><tr><th class="l">Link</th><th class="l">Text around it</th><th class="l">Channel</th><th>Videos</th><th class="l">Newest video with it</th>${state.tab === "short" ? '<th class="l">Type</th>' : ""}</tr></thead><tbody>
+        ${list.slice(0, 1000).map((r) => `<tr><td class="l">${r.url.startsWith("@") ? esc(r.url) : linkCell(r.url, r.url)}${r.sub ? `<div>${subBadge(r.sub)}</div>` : ""}</td>
+          <td class="l line">${r.head ? `<div class="dim">${esc(r.head)}</div>` : ""}${esc(r.line)}</td>
+          <td class="l">${esc((CHANNELS[r.c] || {}).name || "")}</td><td class="m" data-k="Videos">${r.n}${r.paid ? `<div class="dim" title="Declared paid promotion">${r.paid} paid</div>` : ""}</td>
+          <td class="l">${r.vid ? `<a href="${yt(r.vid)}" target="_blank" rel="noopener">${esc(r.vt)}</a><div class="sub">${age(r.p)} ago · <a class="det" href="video.html?id=${encodeURIComponent(r.vid)}" target="_blank" rel="noopener">Details ↗</a></div>` : dash()}</td>
+          ${state.tab === "short" ? `<td class="l">${typeBadge(r.type, 0)}</td>` : ""}</tr>`).join("")}</tbody></table>
+        ${list.length > 1000 ? `<p class="note">Showing 1,000 of ${list.length.toLocaleString("en-IN")}. Copy and Download include them all.</p>` : ""}`
+        : `<div class="empty">No use of this link${note ? " for " + esc(note) : ""}.</div>`;
+    }
+    $("#back").addEventListener("click", (e) => { e.preventDefault(); state.item = ""; writeState(state, LINK_DEFAULTS); show(); });
+    bindPeriodChannel(draw);
+    const base = `links-${state.tab}-${String(item.label).replace(/[^\w.-]+/g, "_").slice(0, 40)}`;
+    $("#cp").addEventListener("click", async () => {
+      const text = toTXT(visible(), item, state.tab);
+      try { await navigator.clipboard.writeText(text); $("#cp-msg").textContent = `Copied ${visible().length} links.`; }
+      catch { $("#cp-msg").textContent = "The browser blocked copying; use Download .txt."; }
+    });
+    $("#dl-txt").addEventListener("click", () => download(`${base}.txt`, toTXT(visible(), item, state.tab), "text/plain"));
+    $("#dl-csv").addEventListener("click", () => download(`${base}.csv`, toCSV(visible()), "text/csv"));
+    draw();
+  }
+  show();
+}
+
+function toTXT(rows, item, tab) {
+  const head = [`# ${item.label} (${LTYPES[tab][0]}): links from YouTube video descriptions, YouTube Business Radar, data as of ${META.data_as_of.slice(0, 10)}.`,
+    "# One link per line: link | text around it in the description | channel | videos using it | newest video | type",
+    "# Short links were not opened; the text around each one is the best clue to what it promotes.", ""];
+  return head.join("\n") + rows.map((r) => [r.url, (r.head ? `[${r.head}] ` : "") + r.line, (CHANNELS[r.c] || {}).name || "", r.n, r.vt || "", (LTYPES[r.type] || [r.type, r.type])[1] + (r.short ? " (short link)" : "")]
+    .map((x) => String(x ?? "").replace(/\s*\|\s*/g, " / ").replace(/\s+/g, " ").trim()).join(" | ")).join("\n") + "\n";
+}
+function toCSV(rows) {
+  const cols = ["url", "type", "short_link", "marker", "line", "heading", "channel", "videos", "declared_paid", "views", "newest_video_id", "newest_video_title", "newest_video_date"];
+  const q = (x) => { const s = String(x ?? ""); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  return "\uFEFF" + [cols.join(","), ...rows.map((r) => [r.url, r.type, r.short ? "yes" : "", r.sub, r.line, r.head, (CHANNELS[r.c] || {}).name, r.n, r.paid, r.views, r.vid,
+    r.vt, r.p ? new Date(r.p * 1000).toISOString().slice(0, 10) : ""].map(q).join(","))].join("\n") + "\n";
+}
+function download(name, text, type) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type: `${type};charset=utf-8` }));
+  a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+
 // ---------------------------------------------------------------- start
 
 async function render() {
   const page = document.body.dataset.page;
+  if (page === "video") return videoDetailPage();
   if (page === "channels") return channelsPage();
   if (page === "topics") return topicsPage();
+  if (page === "links") return linksPage();
   return videoPage(page);
 }
 

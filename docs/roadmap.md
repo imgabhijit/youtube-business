@@ -27,7 +27,7 @@ Topics (which subjects keep winning) are worked out **manually, locally, with an
 | Topics | Manual, local, LLM-driven (Claude Code). The portal only displays the result |
 | Usage | Personal only, not a product |
 | Per-video metrics | vidIQ-style: views and views per hour (VPH) for 24 h, first 7 days, first 28 days and all time, plus engagement and outlier (× channel norm). Charts limited to the 28-day window (section 9A) |
-| Promoted videos | Tracked on their own page from iteration 1, using the API's paid-promotion flag plus the first link in the description. Full description and link analysis comes in iteration 2 (section 17) |
+| Promoted videos | Tracked on their own page from iteration 1, using the API's paid-promotion flag plus the description link most likely to be the promotion. Full description and link analysis was brought forward to Phase 4c (section 17) |
 
 ---
 
@@ -367,15 +367,16 @@ All pages are static HTML and JS reading JSON written by step K. Every page show
 
 | # | Page | File | Data | Content | Default sort |
 |---|---|---|---|---|---|
-| 1  | Videos tagged trending (0–7 days). Columns: thumbnail, title, channel, age, views now, 24 h gain, views per hour, outlier score, basis | Outlier score, descending |
+| 1 | Trending | `index.html` | `trending.json` | Videos tagged trending (0–7 days). Columns: thumbnail, title, channel, age, views now, 24 h gain, views per hour, outlier score, basis | Outlier score, descending |
 | 2 | Rising | `rising.html` | `rising.json` | Videos tagged rising (8–90 days). Columns: age, views now, 7-day gain, 24 h gain, outlier score, basis | Outlier score, descending |
 | 3 | Evergreen | `evergreen.html` | `evergreen.json` | Videos tagged evergreen this week (over 90 days old). Columns: age (months), views now, 7-day gain, 24 h gain, outlier score, weeks tagged (of 4), basis | Outlier score, descending |
 | 4 | Strong evergreen | `strong-evergreen.html` | `strong_evergreen.json` | Videos evergreen in 3 or more of the last 4 weekly checkpoints. Columns as Evergreen, plus each of the 4 weekly scores | Outlier score (this week), descending; ties by average of the 4 weekly scores |
-| 5 | Promoted | `promoted.html` | `promoted.json` | Every video with `has_paid_promotion = true`. Columns: thumbnail, title, channel, age, views, 24 h gain, VPH, outlier score, first link, its domain. Summary block by domain: which sponsors or products appear most, across how many channels | Outlier score, descending |
+| 5 | Promoted | `promoted.html` | `promoted.json` | Every video with `has_paid_promotion = true`. Columns: thumbnail, title, channel, age, views, 24 h gain, VPH, outlier score, the description link most likely to be the promotion (section 17; first link if none is typed), its domain and type. Summary block by domain: which sponsors or products appear most, across how many channels | Outlier score, descending |
 | 6 | All videos | `videos.html` | `all_videos.json` (compact rows) | Every tracked video (~80,600): title, channel, age, format, views, 24 h gain, 7-day gain, outlier score, current tag if any. Paginated at 100, with title search. Shows near-misses (for example 1.8× when trending needs 2×) | Outlier score, descending |
 | 7 | Channels | `channels.html` | `channels.json` | All 130 channels: subscribers, weekly change, video count, uploads in 30 days, last upload, counts of trending / rising / evergreen / strong evergreen / promoted videos. Click → that channel's videos | Channel list: number of tagged videos, descending. Channel's videos: outlier score, descending |
 | 8 | Video detail | `video.html?id=` | `videos/<id>.json` (only for tagged and promoted videos) | Section 9A: metric tiles, 24 h / 7 days / 28 days / All tabs, 28-day VPH chart. Untagged videos show the row data from All videos | – |
 | 9 | Topics | `topics.html` | `topics.json` | The latest **manual** topic session (section 10), with its run date. Empty until the first run | As the session sets it |
+| 10 | Links | `links.html?tab=` | `links/<type>.json`, `links/<type>-<n>.json` | Section 17. Tabs: Sponsors, Affiliate, Own products, Booking & leads, Short links, Hero videos, People, Other. Each tab lists sites (or profiles, or linked videos) with channels, videos, views, latest use, declared-paid count and markers; click one for every link behind it with the text around it, then Copy for an LLM, Download .txt or .csv. The video detail page lists every link in that video's description with its type | Channels, descending |
 
 Every page shows "Data as of <date, time IST>". Video titles link to YouTube. Thumbnails use the API's URLs (no downloads). `all_videos.json` is about 8 MB raw (around 2 MB compressed by Pages); load it once and filter in the browser.
 
@@ -634,6 +635,13 @@ jobs:
 - [ ] `video.html` detail page with the metric tiles and the 28-day VPH chart (section 9A).
 - **Done when:** the promoted page lists every flagged video with a first link where one exists, and the counts match a manual spot-check of 10 videos.
 
+### Phase 4c: description and link analysis (section 17)
+- [ ] `scripts/links.py`: every URL and @mention in each stored description, with its position, line and heading; typed by rules (section 17). No API calls, no requests to the linked sites.
+- [ ] Repeat rate per channel: footer ("standing") links, the creator's own sites and profiles, hero videos.
+- [ ] Site files: `links/<type>.json` (one row per site, profile or linked video) and `links/<type>-<n>.json` (one row per channel and URL, packed into files of about 250 KB, loaded on click); typed link list in `videos/<id>.json`; promoted videos get their most likely promotion link.
+- [ ] `links.html` with the eight tabs, Copy for an LLM, Download .txt / .csv (one item or a whole tab).
+- **Done when:** a hand check of 50 random videos agrees with the type given to their links in most cases, and the Short links tab lists each short link once.
+
 ### Phase 5: manual topics (option A)
 - [ ] `fetch_site_data.py`: downloads the site JSON into `local/` and builds `local/topic_input.json`.
 - [ ] `docs/topic-session.md`: instructions for Claude Code (clustering rules, the "2+ channels" signal, output schema).
@@ -675,44 +683,52 @@ jobs:
 
 ---
 
-## 17. Next iteration: description and link analysis
+## 17. Description and link analysis (Phase 4c)
 
-Not built in the first iteration. This section records the plan so the data collected now is ready for it. The details will be agreed in a later discussion.
+Built in Phase 4c, ahead of the second iteration. It runs in step K over the descriptions already stored: no API units, and no requests to the linked sites.
 
-**Goal:** for every video, mainly promoted and tagged ones, find out what the description is selling: affiliate links, the creator's own products, sponsor products, booking links, or only social profiles.
+**Goal:** for every video, find out what the description is selling: affiliate links, the creator's own products, sponsor products, booking links, or only social profiles, and who else the creator links to.
 
 ```mermaid
 flowchart TD
-    A[Description changed<br/>new description_hash] --> B[Extract all URLs<br/>plus line context]
-    B --> C{Shortener?<br/>bit.ly, amzn.to, geni.us, linktr.ee ...}
-    C -- Yes --> D[Resolve redirect locally<br/>HEAD request, cached]
-    C -- No --> E
-    D --> E[Final domain + path + query]
-    E --> F[Classify by rules]
-    F --> G{Matched?}
-    G -- Yes --> H[Link type]
-    G -- No --> I[LLM check in local session<br/>with surrounding text]
-    I --> H
-    H --> J[(LINKS table)]
-    J --> K[Pages: promoted page by type,<br/>sponsor and product leaderboards]
+    A[Stored description] --> B[Extract every URL and @mention<br/>with position, line and heading]
+    B --> C[Type from the URL:<br/>YouTube, social, own-product, booking,<br/>affiliate network or parameters]
+    C --> D[Type from the words on the line,<br/>then the heading above it]
+    D --> E{Short link?<br/>bit.ly, tinyurl, geni.us ...}
+    E -- words say what it is --> F[That type + short-link marker]
+    E -- nothing nearby --> G[Type: short, unknown]
+    F --> H[Repeat rate per channel:<br/>footer links, own sites and profiles,<br/>hero videos]
+    G --> H
+    C --> H
+    H --> I[links/*.json, links.html,<br/>promoted link, video page list]
+    G -. export .-> J[Copy / Download for an LLM,<br/>outside the pipeline]
 ```
 
-### Link types (first draft)
+### Decisions (agreed 2026-12-08)
+- **Short links are never followed.** Resolving about 700,000 links would be slow, would send requests from GitHub to outside sites, and many shorteners block bots. A short link takes its type from the words around it ("Thanks to X for sponsoring: bit.ly/…" is a **sponsor** link with a **short link** marker; "Instagram: bit.ly/…" is **People**). With no such words it stays type **short**, "unknown". To find out more, export the list (link, text around it, channel, newest video) and ask an LLM.
+- **Every link, not only the first.** About 29,000 videos have ten or more links, and most sponsor lines are not the first link.
+- **Repeat rate inside a channel.** A link in at least a quarter of a channel's descriptions (and 3+ videos) is part of its footer ("In most videos"). A footer site that no other channel uses is the creator's own. A YouTube video linked from 3+ of a channel's videos is a **hero video**. A social profile in the footer, or matching the channel's name, is the creator's own; any other profile or @mention is **someone else** (a guest or collaborator).
+- **Filters.** Every Links tab filters by period (all time, 30, 90, 365 days of publish date), niche, language, country and channel, with exact counts from a per-channel breakdown of each item.
+- **Text published.** Only the links and the line each one sits on (up to 220 characters) are published, never the whole description.
+- **The paid-promotion flag stays separate.** Sponsor links in videos without the flag are "likely sponsored"; the Links page shows how many of each site's videos are declared.
+
+### Link types
 
 | Type | Examples of signals |
 |---|---|
-| Affiliate | `amzn.to`, Amazon `tag=`, `?ref=`, `?via=`, `/aff/`, `impact.com`, `partnerstack`, `shareasale`, `awin1`, `go.<brand>.com/<code>`, "affiliate link" or "I earn a commission" nearby |
-| Sponsor | "sponsored by", "thanks to X for sponsoring", "use code", promo codes, tracking parameters on a brand domain |
+| Affiliate | `amzn.to`, `geni.us`, Amazon `tag=`, `?ref=`, `?via=`, `/aff/`, `/go/`, `impact.com`, `partnerstack`, `shareasale`, `awin1`, "affiliate link", "I earn a commission", "gear I use" nearby |
+| Sponsor | "sponsored by" (whole word) on the link's line or heading; a sponsor named anywhere in the description ("This video is sponsored by @opusclip" claims opus.pro, even with `?via=` tracking, marked "Affiliate-tracked"); sponsor `utm_` parameters. Promo wording alone ("use code", "% off", "free trial") counts only when the video declares paid promotion and the link is not in the channel's footer; otherwise it is Affiliate, marked "Promo offer" |
 | Own product | `stan.store`, `gumroad`, `kajabi`, `skool.com`, `teachable`, `thinkific`, `podia`, `beacons`, the creator's own domain (matched with the channel's About link) |
 | Booking or lead | `calendly`, `cal.com`, `typeform`, `forms.gle`, "book a call", "free training", "webinar" |
-| Social | Instagram, X, LinkedIn, TikTok, Facebook, Threads, Telegram, WhatsApp |
-| YouTube internal | Other videos, playlists, the channel itself |
+| Short link | bit.ly, tinyurl, goo.gl, linktr.ee, geni.us, amzn.to … Typed by the words around it when they say something; otherwise "unknown". Every short link is also listed in the Short links tab |
+| People | Instagram, X, LinkedIn, TikTok, Facebook, Threads, Telegram, WhatsApp, Discord, Reddit … and @mentions, grouped by network and kind (profiles, posts, groups, channels, company pages, communities, servers, newsletters); each the creator's own or someone else |
+| YouTube (hero videos) | Other videos, playlists, channels; hero video when linked from 3+ of a channel's videos; another tracked channel's video is marked |
 | Other | Anything unmatched |
 
 ### Notes
 - **Products shown with YouTube Shopping** (the product shelf) are not in the Data API. Only links written in the description can be analysed.
 - **The paid-promotion flag is self-declared.** Sponsor-signal phrases in the description will catch some undeclared sponsorships; mark those as "likely sponsored", not as declared.
-- **Resolving shorteners** makes requests to third-party sites. Do it in the local session or a rate-limited step, and cache results, so the same link isn't resolved twice.
+- **Resolving shorteners** is not done (decision above). If it is ever needed, do it in the local session, rate-limited and cached, never in the daily run.
 - **Abhi's existing affiliate-link and pinned-comment tooling** may cover much of this. Check whether it can be reused before building new rules.
 - **Pinned comments** often carry the main offer. They need `commentThreads.list` (1 unit per video), so only for tagged or promoted videos. Decide in that iteration.
 - **Compliance:** descriptions and links are API data. They follow the same rules: refreshed daily, gone within 2 days of a video disappearing, never committed to git.
