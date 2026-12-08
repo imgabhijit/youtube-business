@@ -3,7 +3,12 @@
 
 Every video is compared with its own channel's norm for the same format
 (long or short). Fallbacks (section 7.4) apply when a channel lacks history,
-and each result records its `basis`: channel_norm, subs_fallback or old_catalogue.
+and each result records its `basis`:
+  channel_norm      the channel's own earlier videos at the same age
+  channel_baseline  speed ÷ the channel's usual views (median of its recent
+                    videos), compared with other videos of the same age and format
+  subs_fallback     last resort: speed per 1,000 subscribers vs the niche
+  old_catalogue     evergreen with no recent uploads
 
 All thresholds come from config/settings.yaml. Rerunning on the same day
 replaces that day's scores and tags.
@@ -168,6 +173,29 @@ def per_1k(value: float | None, subs: int | None) -> float | None:
     return value / (subs / 1000)
 
 
+def age_band(age_h: float, bucket: int) -> int:
+    """Finer age groups for comparing videos fairly: 0-6 h, 6-12 h, 12-24 h, days 2-3, days 4-7."""
+    if bucket == 0:
+        return 0 if age_h < 6 else (1 if age_h < 12 else 2)
+    return 2 + bucket
+
+
+def rising_band(age_days: int) -> int:
+    """Age groups for rising: 8-14 days, 15-30 days, 31+ days."""
+    return 0 if age_days <= 14 else (1 if age_days <= 30 else 2)
+
+
+def pool_median(pool: dict, niche: str, fmt: str, band: int, skip: str,
+                min_niche: int, min_all: int) -> float | None:
+    """Median of a pool's values, without the video itself: the niche's own if it has
+    enough, else every niche of that format and age band."""
+    vals = [x for vid, x in pool.get((niche, fmt, band), []) if vid != skip]
+    if len(vals) < min_niche:
+        vals = [x for (n, f, b), xs in pool.items() if f == fmt and b == band
+                for vid, x in xs if vid != skip]
+    return median(vals) if len(vals) >= min_all else None
+
+
 def niche_median(values_by_key: dict, niche: str, fmt: str, extra, min_n: int) -> float | None:
     """Median of per-1,000-subscriber values in the niche; all niches if too few."""
     vals = values_by_key.get((niche, fmt, extra), [])
@@ -180,7 +208,8 @@ def classify(conn: sqlite3.Connection, settings: dict, now: datetime | None = No
     now = now or datetime.now(timezone.utc)
     today = now.astimezone(ZoneInfo(settings["timezone"])).date()
     tr, ri, ev = settings["trending"], settings["rising"], settings["evergreen"]
-    fb_ratio = settings["fallback"]["subs_ratio_min"]
+    fb = settings["fallback"]
+    fb_ratio = fb["ratio_min"]
     buckets = tr["age_buckets"]
 
     videos, channels = load(conn, now)
@@ -199,10 +228,36 @@ def classify(conn: sqlite3.Connection, settings: dict, now: datetime | None = No
     def in_age(v: Video, lo: int, hi: int | None) -> bool:
         return v.age_days >= lo and (hi is None or v.age_days <= hi)
 
+    # Channel baseline: median views of the channel's latest videos of the same format
+    # that are old enough to have settled. Needs `baseline_min` of them.
+    base: dict[tuple[str, str], float | None] = {}
+    for key, lst in by_cf.items():
+        vals = [p.views for p in lst if p.views is not None
+                and p.age_days >= fb["baseline_min_age_days"]][:fb["baseline_sample"]]
+        base[key] = max(median(vals), MIN_NORM_VIEWS) if len(vals) >= fb["baseline_min"] else None
+
+    # Trending pool: speed ÷ baseline for every recent video, at every age it was
+    # snapshotted (last ~4 weeks), one value per video and age band.
+    tr_base_pool: dict[tuple, list[tuple[str, float]]] = defaultdict(list)
+    for v in videos.values():
+        bl = base.get((v.channel, v.format))
+        if not v.series or bl is None or v.live in ("live", "upcoming"):
+            continue
+        seen = {}
+        for i in range(len(v.series)):
+            m = trending_measure(v.series, i, v.published, buckets)
+            if m:
+                age = (v.series[i][0] - v.published).total_seconds() / HOUR
+                seen[age_band(age, m[0])] = m[1] / bl          # latest snapshot in the band wins
+        niche = channels.get(v.channel, (None, None))[0]
+        for band, x in seen.items():
+            tr_base_pool[(niche, v.format, band)].append((v.id, x))
+
     # Current trending measures (for every new video) and niche pools for fallbacks.
     current_tr: dict[str, tuple] = {}
     tr_pool: dict[tuple, list[float]] = defaultdict(list)
     ri_pool: dict[tuple, list[float]] = defaultdict(list)
+    ri_base_pool: dict[tuple, list[tuple[str, float]]] = defaultdict(list)
     for v in fresh:
         niche, subs = channels.get(v.channel, (None, None))
         if v.age_days <= tr["max_age_days"] and v.series:
@@ -216,6 +271,9 @@ def classify(conn: sqlite3.Connection, settings: dict, now: datetime | None = No
             x = per_1k(v.g7, subs)
             if x is not None:
                 ri_pool[(niche, v.format, None)].append(x)
+            bl = base.get((v.channel, v.format))
+            if bl is not None:
+                ri_base_pool[(niche, v.format, rising_band(v.age_days))].append((v.id, v.g7 / bl))
 
     results: dict[str, Result] = {}
 
@@ -243,8 +301,13 @@ def classify(conn: sqlite3.Connection, settings: dict, now: datetime | None = No
                     norms.append(best[1])
                     if len(norms) == tr["norm_sample"]:
                         break
+            bl = base.get((v.channel, v.format))
+            pm = None if bl is None else pool_median(
+                tr_base_pool, niche, v.format, age_band(v.age_h, b), v.id, fb["pool_min"], tr["norm_min"])
             if len(norms) >= tr["norm_min"]:
                 ratio, basis, need = m / max(median(norms), MIN_NORM_VIEWS), "channel_norm", tr["ratio_min"]
+            elif pm is not None:
+                ratio, basis, need = (m / bl) / max(pm, 1e-9), "channel_baseline", fb_ratio
             else:
                 nm = niche_median(tr_pool, niche, v.format, b, tr["norm_min"])
                 x = per_1k(m, subs)
@@ -264,8 +327,13 @@ def classify(conn: sqlite3.Connection, settings: dict, now: datetime | None = No
             if len(others) < ri["norm_min"]:
                 others = [p.g7 for p in peers if p.id != v.id and p.g7 is not None
                           and in_age(p, ri["age_days"][0], ri["widen_to_days"])][:ri["norm_sample"]]
+            bl = base.get((v.channel, v.format))
+            pm = None if bl is None else pool_median(
+                ri_base_pool, niche, v.format, rising_band(v.age_days), v.id, fb["pool_min"], ri["norm_min"])
             if len(others) >= ri["norm_min"]:
                 ratio, basis, need = v.g7 / max(median(others), MIN_NORM_VIEWS), "channel_norm", ri["ratio_min"]
+            elif pm is not None:
+                ratio, basis, need = (v.g7 / bl) / max(pm, 1e-9), "channel_baseline", fb_ratio
             else:
                 nm = niche_median(ri_pool, niche, v.format, None, ri["norm_min"])
                 x = per_1k(v.g7, subs)

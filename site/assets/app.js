@@ -27,9 +27,10 @@ document.addEventListener("click", (e) => {
 });
 
 const PAGE_SIZE = 100;
-const BASIS = { c: "Channel norm", s: "Subs fallback", o: "Old catalogue" };
+const BASIS = { c: "Channel norm", b: "Channel baseline", s: "Subs fallback", o: "Old catalogue" };
 const BASIS_HELP = {
   c: "Compared with this channel's own videos of the same format",
+  b: "Not enough same-age history yet: speed relative to this channel's usual views, compared with other videos of the same age",
   s: "Not enough channel history: views per 1,000 subscribers vs the niche",
   o: "No recent uploads: compared with 3x the channel's old catalogue",
 };
@@ -943,7 +944,7 @@ const LTYPES = {
   booking: ["Booking & leads", "Booking", "Calls, forms and funnels: Calendly, Typeform, Google Forms, \u201cbook a call\u201d, \u201cfree training\u201d, webinars."],
   short: ["Short links", "Short link", "Every short link (bit.ly, tinyurl, geni.us \u2026), whatever its type. Short links are not followed: the words around each one decide its type, shown in the Type column. \u201cUnknown\u201d means nothing nearby says what it is: export them and ask an LLM."],
   youtube: ["YouTube", "YouTube", "Every YouTube link in the descriptions, grouped by kind: channels, videos, Shorts, live streams, playlists and other YouTube pages. Open a group to list its items, most used first; open one to see the videos linking it. A video linked from 3+ of a channel\u2019s videos is that channel\u2019s hero video: the one it keeps pushing."],
-  people: ["People", "People", "Social profiles, pages, groups and @mentions, grouped by network and kind (Instagram profiles, Facebook groups, LinkedIn company pages, Telegram channels, @mentions …). Open a group to list its profiles, most used first; open a profile to see the videos linking it. The creator's own profiles (in most of their videos, or matching their name) are marked apart from other people: guests and collaborators."],
+  people: ["Social", "Social", "Social profiles, pages, groups and @mentions, grouped by network and kind (Instagram profiles, Facebook groups, LinkedIn company pages, Telegram channels, @mentions …). Open a group to list its profiles, most used first; open a profile to see the videos linking it. The creator's own profiles (in most of their videos, or matching their name) are marked apart from other people: guests and collaborators."],
   other: ["Other", "Other", "Links no rule matched."],
 };
 const LSUB = { standing: ["In most videos", "In at least a quarter of this channel's descriptions: part of its footer"],
@@ -1074,7 +1075,7 @@ async function linksPage() {
       </select></label></div><div id="results"></div>`;
 
     function drawGroups(list) {
-      // People: one row per network and kind (Instagram profiles, Facebook groups, @mentions ...).
+      // Social: one row per network and kind (Instagram profiles, Facebook groups, @mentions ...).
       const by = {};
       for (const r of list) {
         const key = r.group || "other:other";

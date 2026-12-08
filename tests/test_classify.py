@@ -2,7 +2,8 @@
 
 The five cases from the roadmap: a clear trending case, a rare-uploader fallback,
 an evergreen with no recent uploads, a live stream skipped, and a Short compared
-only with Shorts. Plus floors, strong evergreen, reruns and warm-up.
+only with Shorts. Plus floors, strong evergreen, reruns, warm-up and the
+channel-baseline fallback.
 
 Run:  python -m unittest discover -s tests -v
 """
@@ -222,7 +223,74 @@ class ClassifyTests(unittest.TestCase):
         self.assertIsNone(score(self.conn, "gone_quiet"))
 
 
+    # -- channel baseline fallback (section 7.4) ---------------------------
+
+    def baseline_channel(self, cid, niche="N3", subs=1_000_000, usual=10_000):
+        """A channel whose 6 settled videos (60+ days old, no early history) got `usual` views."""
+        self.b.channel(cid, niche=niche, subs=subs)
+        for i in range(6):
+            self.b.video(f"{cid}_old{i}", cid, 24 * (60 + i), lambda a, u=usual: u)
+
+    def test_baseline_used_without_same_age_history(self):
+        # 20 ordinary channels: new video 4 h old at 100 views/h = 1% of usual views per hour.
+        for i in range(20):
+            self.baseline_channel(f"ok{i}")
+            self.b.video(f"ok{i}_new", f"ok{i}", 4, lambda a: 100 * a)
+        self.baseline_channel("star")
+        self.b.video("star_new", "star", 4, lambda a: 1000 * a)        # 10x the usual pace
+        self.run_classify()
+        basis, ratio = tags(self.conn)[("star_new", "trending")]
+        self.assertEqual(basis, "channel_baseline")
+        self.assertAlmostEqual(ratio, 10.0, places=1)
+        o, b = score(self.conn, "ok0_new")
+        self.assertEqual(b, "channel_baseline")
+        self.assertAlmostEqual(o, 1.0, places=2)
+
+    def test_baseline_ignores_subscriber_count(self):
+        # Same pace relative to usual views: equal scores, whatever the subscribers.
+        for i in range(20):
+            self.baseline_channel(f"ok{i}")
+            self.b.video(f"ok{i}_new", f"ok{i}", 4, lambda a: 100 * a)
+        self.baseline_channel("big", subs=8_000_000, usual=50_000)
+        self.b.video("big_new", "big", 4, lambda a: 2500 * a)          # 5% of usual per hour
+        self.baseline_channel("small", subs=20_000, usual=2_000)
+        self.b.video("small_new", "small", 4, lambda a: 100 * a)       # 5% of usual per hour
+        self.run_classify()
+        self.assertAlmostEqual(score(self.conn, "big_new")[0], 5.0, places=1)
+        self.assertAlmostEqual(score(self.conn, "small_new")[0], 5.0, places=1)
+
+    def test_baseline_compares_same_age_only(self):
+        # 20 videos at 4 h (1%/h) and 20 at 20 h (5%/h): a 4 h video is judged on the first group.
+        for i in range(20):
+            self.baseline_channel(f"a{i}")
+            self.b.video(f"a{i}_new", f"a{i}", 4, lambda a: 100 * a)
+            self.baseline_channel(f"b{i}")
+            self.b.video(f"b{i}_new", f"b{i}", 20, lambda a: 500 * a)
+        self.baseline_channel("star")
+        self.b.video("star_new", "star", 4, lambda a: 300 * a)         # 3%/h at 4 h
+        self.run_classify()
+        self.assertAlmostEqual(score(self.conn, "star_new")[0], 3.0, places=1)
+        self.assertAlmostEqual(score(self.conn, "b0_new")[0], 1.0, places=2)
+
+    def test_small_pool_falls_back_to_subscribers(self):
+        # Fewer than 5 same-age videos with a baseline: the subscriber rule is the last resort.
+        for i in range(3):
+            self.baseline_channel(f"ok{i}")
+            self.b.video(f"ok{i}_new", f"ok{i}", 4, lambda a: 100 * a)
+        for i in range(5):
+            self.b.channel(f"nob{i}", niche="N3", subs=100_000)
+            self.b.video(f"nob{i}_new", f"nob{i}", 4, lambda a: 100 * a)
+        self.run_classify()
+        self.assertEqual(score(self.conn, "ok0_new")[1], "subs_fallback")
+
+
 class HelperTests(unittest.TestCase):
+    def test_age_bands(self):
+        self.assertEqual([classify.age_band(h, 0) for h in (1, 6, 11, 12, 23)], [0, 1, 1, 2, 2])
+        self.assertEqual(classify.age_band(30, 1), 3)
+        self.assertEqual(classify.age_band(100, 2), 4)
+        self.assertEqual([classify.rising_band(d) for d in (8, 14, 15, 30, 31, 90)], [0, 0, 1, 1, 2, 2])
+
     def test_buckets(self):
         bk = [[0, 1], [1, 3], [3, 7]]
         self.assertEqual(classify.trending_bucket(0.5, bk), 0)

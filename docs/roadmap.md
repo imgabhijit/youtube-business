@@ -295,13 +295,16 @@ All values live in `config/settings.yaml` (section 11).
 
 | Case | Fallback |
 |---|---|
-| Trending: fewer than 5 comparable videos (new channel, rare uploader, first 28 days of the system) | `measure / (subscribers / 1,000)` compared with the **niche median** of the same value (same niche column, same format, same age bucket). Tag at 2× |
-| Rising: fewer than 5 videos aged 8–90 days | Widen the window to 8–180 days. If still under 5, use the per-1,000-subscriber rule above |
+| Trending: fewer than 5 comparable videos (new channel, rare uploader, first weeks of the system) | **Channel baseline** (changed 2026-12-08): `measure ÷ the channel's usual views` (median views of its latest 30 videos of the same format that are 7+ days old; needs 5). Compared with the median of the same value for **other videos at the same age**: 0–6 h, 6–12 h, 12–24 h, days 2–3, days 4–7, taken from every snapshot of the last ~4 weeks. The niche's own videos if it has 20, else all niches. Tag at 2× |
+| Rising: fewer than 5 videos aged 8–90 days | Widen the window to 8–180 days. If still under 5, the channel baseline: `g7 ÷ usual views`, compared with videos aged 8–14, 15–30 or 31–90 days |
+| Last resort (no baseline, or fewer than 5 same-age videos to compare) | `measure / (subscribers / 1,000)` compared with the niche median of the same value. Rare after the first days |
 | Evergreen: channel has no recent uploads (19 channels in the current list) | Norm = 3 × median `g7` of the channel's **old** videos (minimum 10). The old video must clearly beat its own back catalogue |
-| Warm-up, first 7 days of the system | Only day-1 and 24 h measures exist. Trending uses the per-1,000-subscriber rule. Rising and evergreen start on day 8 |
+| Warm-up, first 7 days of the system | Only day-1 and 24 h measures exist. Trending uses the channel baseline. Rising and evergreen start on day 8 |
 | Strong evergreen | Starts on day 29 |
 
-Every tag records its `basis` (`channel_norm`, `subs_fallback`, `old_catalogue`) so the page can show how it was judged.
+Every tag records its `basis` (`channel_norm`, `channel_baseline`, `subs_fallback`, `old_catalogue`) so the page can show how it was judged.
+
+Why the baseline replaced subscribers as the main fallback (2026-12-08): on the first day, comparison groups held only 1 to 6 videos per niche, videos were compared at very different ages (2 h vs 23 h, and the first hours always look fastest), and subscriber counts undervalue big channels with many inactive subscribers. Two videos with almost the same views per 1,000 subscribers scored 32× and 3.5×.
 
 ### 7.5 Outlier score and niche-wide ranking (the point of the portal)
 
@@ -382,7 +385,7 @@ All pages are static HTML and JS reading JSON written by step K. Every page show
 | 8 | Video detail | `video.html?id=` | `videos/<id>.json` (only for tagged and promoted videos) | Section 9A: metric tiles, 24 h / 7 days / 28 days / All tabs, 28-day VPH chart. Untagged videos show the row data from All videos | – |
 | 11 | Channelytics | `channel.html?id=` | `channels/<id>.json` | Section 18: one channel at a glance: About, views gained, frequency, promotions, own links and contacts, videos | – |
 | 9 | Topics | `topics.html` | `topics.json` | The latest **manual** topic session (section 10), with its run date. Empty until the first run | As the session sets it |
-| 10 | Links | `links.html?tab=` | `links/<type>.json`, `links/<type>-<n>.json` | Section 17. Tabs: Sponsors, Affiliate, Coupons, Emails, Own products, Booking & leads, Short links, YouTube, People, Other. Each tab lists sites (or profiles, or linked videos) with channels, videos, views, latest use, declared-paid count and markers; click one for every link behind it with the text around it, then Copy for an LLM, Download .txt or .csv. The video detail page lists every link in that video's description with its type | Channels, descending |
+| 10 | Links | `links.html?tab=` | `links/<type>.json`, `links/<type>-<n>.json` | Section 17. Tabs: Sponsors, Affiliate, Coupons, Emails, Own products, Booking & leads, Short links, YouTube, Social, Other. Each tab lists sites (or profiles, or linked videos) with channels, videos, views, latest use, declared-paid count and markers; click one for every link behind it with the text around it, then Copy for an LLM, Download .txt or .csv. The video detail page lists every link in that video's description with its type | Channels, descending |
 
 Every page shows "Data as of <date, time IST>" and the Theme button. Video titles link to YouTube. Thumbnails use the API's URLs (no downloads). `all_videos.json` is about 8 MB raw (around 2 MB compressed by Pages); load it once and filter in the browser.
 
@@ -491,7 +494,11 @@ evergreen:
   strong_weeks_window: 4
 
 fallback:
-  subs_ratio_min: 2.0
+  ratio_min: 2.0
+  baseline_sample: 30
+  baseline_min: 5
+  baseline_min_age_days: 7
+  pool_min: 20
 
 drop:
   missing_days: 2
@@ -694,7 +701,7 @@ flowchart TD
 ```
 
 ### Decisions (agreed 2026-12-08)
-- **Short links are never followed.** Resolving about 700,000 links would be slow, would send requests from GitHub to outside sites, and many shorteners block bots. A short link takes its type from the words around it ("Thanks to X for sponsoring: bit.ly/…" is a **sponsor** link with a **short link** marker; "Instagram: bit.ly/…" is **People**). With no such words it stays type **short**, "unknown". To find out more, export the list (link, text around it, channel, newest video) and ask an LLM.
+- **Short links are never followed.** Resolving about 700,000 links would be slow, would send requests from GitHub to outside sites, and many shorteners block bots. A short link takes its type from the words around it ("Thanks to X for sponsoring: bit.ly/…" is a **sponsor** link with a **short link** marker; "Instagram: bit.ly/…" is **Social**). With no such words it stays type **short**, "unknown". To find out more, export the list (link, text around it, channel, newest video) and ask an LLM.
 - **Every link, not only the first.** About 29,000 videos have ten or more links, and most sponsor lines are not the first link.
 - **Repeat rate inside a channel.** A link in at least a quarter of a channel's descriptions (and 3+ videos) is part of its footer ("In most videos"). A footer site that no other channel uses is the creator's own. A YouTube video linked from 3+ of a channel's videos is a **hero video**. A social profile in the footer, or matching the channel's name, is the creator's own; any other profile or @mention is **someone else** (a guest or collaborator).
 - **Filters.** Every Links tab filters by period (all time, 30, 90, 365 days of publish date), niche, language, country and channel, with exact counts from a per-channel breakdown of each item.
@@ -711,7 +718,7 @@ flowchart TD
 | Own product | `stan.store`, `gumroad`, `kajabi`, `skool.com`, `teachable`, `thinkific`, `podia`, `beacons`, the creator's own domain (matched with the channel's About link) |
 | Booking or lead | `calendly`, `cal.com`, `typeform`, `forms.gle`, "book a call", "free training", "webinar" |
 | Short link | bit.ly, tinyurl, goo.gl, linktr.ee, geni.us, amzn.to … Typed by the words around it when they say something; otherwise "unknown". Every short link is also listed in the Short links tab |
-| People | Instagram, X, LinkedIn, TikTok, Facebook, Threads, Telegram, WhatsApp, Discord, Reddit … and @mentions, grouped by network and kind (profiles, posts, groups, channels, company pages, communities, servers, newsletters); each the creator's own or someone else |
+| Social (called People before 2026-12-08; key `people`) | Instagram, X, LinkedIn, TikTok, Facebook, Threads, Telegram, WhatsApp, Discord, Reddit … and @mentions, grouped by network and kind (profiles, posts, groups, channels, company pages, communities, servers, newsletters); each the creator's own or someone else |
 | YouTube | Grouped by kind: channels, videos, Shorts, live streams, playlists, other YouTube pages (subscribe, search …). A video linked from 3+ of a channel's videos is its hero video. Channel links are matched to the tracked channels by id and handle: shown by name, marked as the creator's own or as another tracked channel |
 | Other | Anything unmatched |
 
@@ -749,4 +756,4 @@ A **Contact** strip under the About text shows the channel's own emails and What
 
 **Short links.** A sponsor's short links get a row each (each is a different deal); affiliate short links (gear lists, thousands on some channels) stay grouped by host.
 
-**Emails and WhatsApp (link analysis).** `links.py` type `email`: addresses in the text, also hidden forms ("name [at] site [dot] com", "name (at) site.com"); a run-on address ("site.comthanks") is cut back to a common TLD. Markers: Own (in most of the channel's videos, or matching its name), Someone else, Business inquiries (business, collab, sponsor, booking wording on the line or its heading). A line holding an email is never a heading. WhatsApp: wa.me and api.whatsapp.com/send?phone= links, and a phone number on a line saying WhatsApp, each number its own People item (`s:whatsapp:contacts:<number>`). The Links page has an Emails tab.
+**Emails and WhatsApp (link analysis).** `links.py` type `email`: addresses in the text, also hidden forms ("name [at] site [dot] com", "name (at) site.com"); a run-on address ("site.comthanks") is cut back to a common TLD. Markers: Own (in most of the channel's videos, or matching its name), Someone else, Business inquiries (business, collab, sponsor, booking wording on the line or its heading). A line holding an email is never a heading. WhatsApp: wa.me and api.whatsapp.com/send?phone= links, and a phone number on a line saying WhatsApp, each number its own Social item (`s:whatsapp:contacts:<number>`). The Links page has an Emails tab.

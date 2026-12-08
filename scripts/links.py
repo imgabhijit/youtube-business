@@ -223,7 +223,7 @@ def youtube_kind(u: str, host: str, key: str) -> str:
 def social_key(u: str, host: str, net: str) -> tuple[str, str, str]:
     """(key, label, kind) for a social link.
 
-    kind groups the People tab: profiles, posts, groups, channels, companies,
+    kind groups the Social tab: profiles, posts, groups, channels, companies,
     communities, servers, newsletters, contacts, other. Profiles keep the key
     s:<net>:<handle>; other kinds add the kind: s:facebook:group:<id>.
     """

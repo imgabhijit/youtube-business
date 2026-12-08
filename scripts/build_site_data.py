@@ -16,8 +16,8 @@ Files (each list is {"cols": [...], "rows": [[...], ...]} to keep them small):
     links/<type>-<n>.json  the links behind those rows (one per channel and URL), loaded on click
 
 Videos refer to their channel by its row number in channels.json ("c").
-Codes used in the JSON: format L/S (long/short); basis c/s/o (channel_norm,
-subs_fallback, old_catalogue); tag T/R/E/S (trending, rising, evergreen,
+Codes used in the JSON: format L/S (long/short); basis c/b/s/o (channel_norm,
+channel_baseline, subs_fallback, old_catalogue); tag T/R/E/S (trending, rising, evergreen,
 strong evergreen). Thumbnails are not stored: the API's URL is
 https://i.ytimg.com/vi/<id>/mqdefault.jpg and the site builds it from the ID.
 
@@ -42,7 +42,7 @@ import links as links_mod
 from fetch import ROOT, load_settings, log
 
 FORMAT = {"long": "L", "short": "S"}
-BASIS = {"channel_norm": "c", "subs_fallback": "s", "old_catalogue": "o"}
+BASIS = {"channel_norm": "c", "channel_baseline": "b", "subs_fallback": "s", "old_catalogue": "o"}
 TAG = {"trending": "T", "rising": "R", "evergreen": "E", "strong_evergreen": "S"}
 TAG_RANK = {"S": 4, "E": 3, "R": 2, "T": 1}
 
