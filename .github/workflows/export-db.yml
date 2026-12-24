@@ -1,0 +1,44 @@
+name: Export database
+
+# Started by hand (Actions page, "Run workflow"). Copies the newest saved database
+# into a file that can be downloaded for 1 day. The repo is public, so the file is
+# encrypted: only the private key on the owner's PC (local/export-key) opens it.
+# It only reads the cache. The daily run and its saved database are not touched.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: radar
+  cancel-in-progress: false
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore database
+        uses: actions/cache/restore@v4
+        with:
+          path: data/radar.sqlite
+          key: radar-db-export
+          restore-keys: radar-db-
+          fail-on-cache-miss: true
+
+      - name: Compress and encrypt
+        run: |
+          set -o pipefail
+          gzip -c data/radar.sqlite | openssl cms -encrypt -binary -stream -outform DER -aes256 -out radar.sqlite.gz.enc .github/radar-export.pem
+          sha256sum data/radar.sqlite
+          ls -lh radar.sqlite.gz.enc
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: radar-db-encrypted
+          path: radar.sqlite.gz.enc
+          retention-days: 1
+          compression-level: 0
