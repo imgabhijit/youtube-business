@@ -37,7 +37,6 @@ const NAV = [
   ["trending", "index.html", "Trending", "trending"],
   ["rising", "rising.html", "Rising", "rising"],
   ["evergreen", "evergreen.html", "Evergreen", "evergreen"],
-  ["strong", "strong-evergreen.html", "Strong evergreen", "strong_evergreen"],
   ["movers", "movers.html", "Movers", "movers"],
   ["promoted", "promoted.html", "Promoted", "promoted"],
   ["links", "links.html", "Links", null],
@@ -46,7 +45,7 @@ const NAV = [
   ["topics", "topics.html", "Topics", null],
 ];
 // Pages whose links carry the Long / Shorts choice.
-const FMT_PAGES = new Set(["trending", "rising", "evergreen", "strong", "movers", "promoted", "videos"]);
+const FMT_PAGES = new Set(["trending", "rising", "evergreen", "movers", "promoted", "videos"]);
 
 // Movers: the gain windows (days) and their names.
 const WINDOWS = [["1", "24 h"], ["2", "48 h"], ["3", "72 h"], ["7", "1 week"], ["14", "2 weeks"], ["28", "4 weeks"]];
@@ -81,10 +80,8 @@ const PAGES = {
     cols: ["thumb", "title", "age", "views", "n", "o", "g1", "vph"] },
   rising: { file: "rising.json", h: "Rising", blurb: "Videos 8–90 days old that are 2× or more their channel's normal (views ÷ expected, same rule as Trending) and still gaining: at least 10% of their views came in the last 7 days. 50+ views in 7 days needed.",
     cols: ["thumb", "title", "age", "views", "n", "o", "g7", "rec"] },
-  evergreen: { file: "evergreen.json", h: "Evergreen", blurb: "Hidden gems: videos over 90 days old gaining at least 3× as many views this week as the channel's new uploads (8–90 days old, same format), and steady: they beat the new uploads on at least 4 of the last 7 days, day by day. A single spike day does not count. 100+ views in 7 days needed.",
-    cols: ["thumb", "title", "ageMo", "views", "g7", "x7", "d7", "o"], sort: "x7" },
-  strong: { file: "strong_evergreen.json", h: "Strong evergreen", blurb: "Evergreen today, and beat the channel's new uploads on at least 20 of the last 28 days (21+ of those days must be known; a missed daily run counts as unknown). Old videos that keep winning all month.",
-    cols: ["thumb", "title", "ageMo", "views", "g7", "x7", "d28", "w"], sort: "x7", tie: true },
+  evergreen: { file: "evergreen.json", h: "Evergreen", blurb: "Hidden gems: videos over 90 days old gaining at least 3× as many views this week as the channel's new uploads (8–90 days old, same format), and steady: they beat the new uploads on at least 4 of the last 7 days, day by day. A single spike day does not count. 100+ views in 7 days needed. Tagged Strong evergreen when they also beat the new uploads on at least 20 of the last 28 days (21+ of those days must be known): pick it in the tag filter to see only those.",
+    cols: ["thumb", "title", "ageMo", "views", "g7", "x7", "d7", "d28", "o"], sort: "x7" },
   movers: { file: "movers.json", h: "Movers", blurb: "Videos of any age by the views they gained in a window: 24 h, 48 h, 72 h, 1, 2 or 4 weeks (snapshots are kept 29 days). “vs new uploads” = the gain ÷ the median gain over the same window of the channel's uploads aged 8–90 days, same format; for example 200 ÷ 100 = 2×. Old beating new = over 90 days old and 1× or more. Listed when it gained 100+ views a day in any window.",
     cols: ["thumb", "title", "age", "views", "mg", "mx", "o", "sh"], movers: true, sort: "mg" },
   promoted: { file: "promoted.json", h: "Promoted", blurb: "Videos whose creator declared paid promotion, with the description link most likely to be the promotion (a sponsor link first, then affiliate, short link, booking, own product). Creators who don't tick the box are not listed. The summary shows which sites appear most, across how many channels; the Links page has every link.",
@@ -409,7 +406,10 @@ function channelSelects(state) {
   return (SCOPE.on ? "" : one("niche", "Niche", "All niches")) + one("lang", "Language", "All languages") + one("country", "Country", "All countries");
 }
 
-function filterBar(state, { ages = true, channel = true, show = false, win = false, counts = null } = {}) {
+// The Evergreen page needs only these tags; the other lists use TAG_FILTER.
+const EVERGREEN_TAGS = [["", "All evergreen"], ["S", "Strong evergreen only"]];
+
+function filterBar(state, { tags = TAG_FILTER, ages = true, channel = true, show = false, win = false, counts = null } = {}) {
   return `<div class="filters">
     ${fmtSwitch("f-format", state.format, counts)}
     ${win ? `<select id="f-win" aria-label="Window" title="Gain window">${WINDOWS.map(([v, l]) => opt(v, `Gained in ${l}`, state.win)).join("")}</select>` : ""}
@@ -417,7 +417,7 @@ function filterBar(state, { ages = true, channel = true, show = false, win = fal
     ${channelSelects(state)}
     ${channel ? `<select id="f-channel" aria-label="Channel">${opt("", "All channels", state.channel)}${scopedChannels().sort((a, b) => a.name.localeCompare(b.name)).map((c) => opt(c.id, c.name, state.channel)).join("")}</select>` : ""}
     ${ages ? `<select id="f-age" aria-label="Age">${AGES.map(([v, l]) => opt(v, l, state.age)).join("")}</select>` : ""}
-    <select id="f-tag" aria-label="Tag">${TAG_FILTER.map(([v, l]) => opt(v, l, state.tag)).join("")}</select>
+    <select id="f-tag" aria-label="Tag">${tags.map(([v, l]) => opt(v, l, state.tag)).join("")}</select>
     ${minViewsInput("f-minv", state.minv)}
     ${show ? `<select id="f-show" aria-label="Show">${SHOW.map(([v, l]) => opt(v, l, state.show)).join("")}</select>` : ""}
     <button id="f-reset" type="button">Reset</button>
@@ -495,7 +495,7 @@ async function videoPage(key) {
   try { rows = objects(await getJSON(cfg.file)); }
   catch (e) { $("main").innerHTML = `<h1>${cfg.h}</h1><div class="empty">No data yet (${esc(e.message)}).</div>`; return; }
   rows = rows.filter((r) => inScope(r.c));      // the chosen niches first, everything below ranks only these
-  const pageTag = { trending: "T", rising: "R", evergreen: "E", strong: "S" }[key];
+  const pageTag = { trending: "T", rising: "R", evergreen: "E" }[key];
   for (const r of rows) {
     if (pageTag && !r.tag) r.tag = pageTag;   // tag lists: every row has the page's tag
     r.tl = (r.t || "").toLowerCase();
@@ -569,7 +569,7 @@ async function videoPage(key) {
     ? opt("mg", "Views gained in the window", state.sort) + opt("mx", "vs new uploads", state.sort) + opt("sh", "Share of channel's day (24 h)", state.sort) + opt("o", "Outlier score", state.sort)
     : (cfg.sort === "x7" ? opt("x7", "Week vs new uploads", state.sort) : "") + opt("o", "Outlier score", state.sort) + opt("g1", "Gain, 24 h", state.sort) + opt("g7", "Gain, 7 days", state.sort)
       + (key === "rising" ? opt("rec", "Share of views from last 7 days", state.sort) : "") + (cfg.promoted ? opt("p", "Newest", state.sort) : "");
-  $("main").innerHTML = `<h1>${cfg.h}</h1><p class="blurb">${cfg.blurb}</p>${filterBar(state, { show: cfg.movers, win: cfg.movers, counts })}
+  $("main").innerHTML = `<h1>${cfg.h}</h1><p class="blurb">${cfg.blurb}</p>${filterBar(state, { tags: key === "evergreen" ? EVERGREEN_TAGS : TAG_FILTER, show: cfg.movers, win: cfg.movers, counts })}
     <div class="bar"><span id="count"></span>
       <label>Sort by <select id="f-sort">${sorts}${opt("views", "Total views", state.sort)}${opt("n", "Channel normal", state.sort)}${opt("per1k", "7-day gain per 1,000 subscribers", state.sort)}
       </select></label></div>
@@ -610,7 +610,6 @@ function emptyText(key, state) {
   const days = META?.snapshot_days ?? 0;
   const what = (state.format === "S" ? "Shorts" : "long videos") + (SCOPE_ROWS ? " from the chosen niches" : "");
   if (key === "trending") return `No ${what} are trending today.`;
-  if (key === "strong") return `No strong evergreen ${what}. Strong evergreen needs at least 22 days of snapshots (21 daily gains; ${days} so far).`;
   if (key === "movers") return days < 2 ? `Needs two daily snapshots (${days} so far).` : `No ${what} gained 100+ views a day in any window.`;
   if (key === "evergreen" && days < 8) return `Needs 7 days of snapshots (${days} so far). This list fills in from day 8.`;
   if (key === "rising" && days < 8) return `Rising needs a 7-day gain: 7 days of snapshots (${days} so far).`;
@@ -712,7 +711,7 @@ async function topicsPage() {
     return;
   }
   const titles = {}, owner = {};
-  for (const f of SCOPE_ROWS ? ["all_videos.json"] : ["trending.json", "rising.json", "evergreen.json", "strong_evergreen.json"]) {
+  for (const f of SCOPE_ROWS ? ["all_videos.json"] : ["trending.json", "rising.json", "evergreen.json"]) {
     try { for (const r of objects(await getJSON(f))) { titles[r.id] = r.t; owner[r.id] = r.c; } } catch { /* ignore */ }
   }
   // A chosen niche: each topic keeps only that niche's videos, and its channels are counted

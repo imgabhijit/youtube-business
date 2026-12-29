@@ -2,13 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Strong evergreen · YouTube Business Radar</title>
-<link rel="stylesheet" href="assets/style.css">
+<!-- Merged into the Evergreen page: old bookmarks open it with the Strong evergreen tag chosen. -->
+<script>
+const q = new URLSearchParams(location.search);
+q.set("tag", "S");
+location.replace("evergreen.html?" + q);
+</script>
 </head>
-<body data-page="strong">
-<div id="app"><p class="loading wrap">Loading…</p></div>
-<noscript><p class="wrap">This site needs JavaScript.</p></noscript>
-<script src="assets/app.js"></script>
-</body>
+<body><p><a href="evergreen.html?tag=S">Strong evergreen is now a tag on the Evergreen page.</a></p></body>
 </html>

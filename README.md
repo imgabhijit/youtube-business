@@ -5,7 +5,7 @@ A personal research portal for **165 YouTube channels** in the "grow a business 
 | Question | Where |
 |---|---|
 | **What is working right now?** New videos beating their channel's normal pace | Trending, Rising |
-| **What keeps working?** Old videos still pulling more views than the channel's new uploads, day after day | Evergreen, Strong evergreen |
+| **What keeps working?** Old videos still pulling more views than the channel's new uploads, day after day | Evergreen (with a Strong evergreen tag) |
 | **What moved today?** Videos at least a day old with 1,000+ views in 24 hours; old videos beating new uploads today | 24 h movers |
 | **How does the niche make money?** Sponsors, affiliate links, coupon codes, own products, booking links, emails, WhatsApp | Promoted, Links |
 | **What is one channel doing?** Views gained, upload rhythm, every promotion, own links and contacts | Channels → Channelytics |
@@ -145,7 +145,7 @@ Only the link and the line it sits on are published, never a whole description. 
 
 | Page | What |
 |---|---|
-| Trending · Rising · Evergreen · Strong evergreen | Tagged videos with views, gains, views per hour, outlier score and basis; the Evergreen pages add "days beating new uploads" (of 7 or 28) |
+| Trending · Rising · Evergreen | Tagged videos with views, gains, views per hour, outlier score and basis; the Evergreen page adds "days beating new uploads" (of 7 or 28) |
 | 24 h movers | Videos 24 h+ old with 1,000+ views in 24 hours: outlier vs new uploads, share of the channel's day. Show: All, Old beating new, Hide new uploads |
 | Promoted | Videos with YouTube's "includes paid promotion" flag, and what each promotes |
 | Links | The ten tabs above |

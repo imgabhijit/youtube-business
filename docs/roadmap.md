@@ -998,3 +998,4 @@ Every channel has **one main niche** and sometimes **one second niche**. The ten
 - **Trending** needs 1,000+ views and leaves out videos whose 24 h gain is known and is 0 (`trending.min_views`, `trending.skip_zero_gain`).
 - **A channel taken off the list** is no longer fetched or shown (`active=0`), but its stored data stays. Its statistics still age out after 29 days, like all statistics (section 15).
 - `config/blocked_channels.csv`: channels that must never be added; the daily run skips them.
+- **Strong evergreen is a tag, not a page** (29 Dec 2026): 397 of 406 evergreen long videos were also strong. The Evergreen page shows both day counts (7 and 28) and filters by the tag; `strong-evergreen.html` forwards there.
