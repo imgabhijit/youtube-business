@@ -126,10 +126,31 @@ class DailyTests(unittest.TestCase):
             w.writerow(["A", "a", A, PA, "n", "English", "US", ""])
         with mock.patch.object(fetch, "CSV_PATH", path):
             fetch.sync_channels(self.conn)
-        self.assertEqual(self.q("SELECT COUNT(*) FROM channels"), 1)
-        self.assertEqual(self.q("SELECT COUNT(*) FROM videos WHERE channel_id=?", B), 0)
-        self.assertEqual(self.q("SELECT COUNT(*) FROM video_snapshots WHERE video_id LIKE 'b%'"), 0)
-        self.assertEqual(self.q("SELECT COUNT(*) FROM backfill_state WHERE channel_id=?", B), 0)
+        self.assertEqual([r[0] for r in self.conn.execute("SELECT channel_id FROM channels WHERE active=1")], [A])
+        # Its stored data is kept, and it is not fetched any more.
+        self.assertEqual(self.q("SELECT COUNT(*) FROM videos WHERE channel_id=?", B), 10)
+        self.assertEqual(self.q("SELECT COUNT(*) FROM video_snapshots WHERE video_id LIKE 'b%'"), 10)
+        yt = self.daily()
+        self.assertEqual(yt.units, 1 + 2)          # channel A only: upload check + 60 videos
+        self.assertEqual(self.q("SELECT COUNT(*) FROM video_snapshots WHERE video_id LIKE 'b%'"), 10)
+
+    def test_niches_status_and_blocked(self):
+        path = Path(self.tmp.name) / "channels.csv"
+        with path.open("w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["name", "handle", "channel_id", "uploads_playlist_id", "niche", "niche_also",
+                        "language", "country", "status", "url"])
+            w.writerow(["A", "a", A, PA, "ads", "ai", "English", "US", "inactive", ""])
+            w.writerow(["B", "b", B, PB, "ai", "", "English", "US", "", ""])
+        with mock.patch.object(fetch, "CSV_PATH", path):
+            self.assertEqual(fetch.sync_channels(self.conn), 2)
+            links = {tuple(r) for r in self.conn.execute("SELECT * FROM channel_niches")}
+            self.assertEqual(links, {(A, "ads", 1), (A, "ai", 0), (B, "ai", 1)})
+            self.assertEqual(self.q("SELECT status FROM channels WHERE channel_id=?", A), "inactive")
+            self.assertEqual(self.q("SELECT status FROM channels WHERE channel_id=?", B), "active")
+            (Path(self.tmp.name) / "blocked_channels.csv").write_text(f"channel_id,name\n{B},B\n", encoding="utf-8")
+            self.assertEqual(fetch.sync_channels(self.conn), 1)
+            self.assertEqual(self.q("SELECT active FROM channels WHERE channel_id=?", B), 0)
 
     def test_empty_csv_refused(self):
         path = Path(self.tmp.name) / "empty.csv"

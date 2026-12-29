@@ -914,6 +914,7 @@ def write_site(result: dict, out: Path, ch_index: dict, video_owner: dict, title
 
     sizes: dict[str, int] = {}
     counts: dict[str, int] = {}
+    channels_of: dict[str, list] = {}       # type -> the channel rows using each item
     row_cols = ["key", "c", "url", "line", "head", "n", "views", "paid", "p", "vid", "vt", "why",
                 "short", "sub", "type", "w"]
     for t, items in by_type.items():
@@ -961,6 +962,7 @@ def write_site(result: dict, out: Path, ch_index: dict, video_owner: dict, title
                               ",".join(subs), b, len(rows), group, cs])
         item_rows.sort(key=lambda r: (-r[3], -r[2]))
         counts[t] = len(item_rows)
+        channels_of[t] = [[e[0] for e in r[12]] for r in item_rows]
         sizes[f"links/{t}.json"] = write(ldir, f"{t}.json", {
             "cols": ["key", "label", "videos", "channels", "views", "last", "paid", "short", "subs",
                      "bucket", "urls", "group", "cs"],
@@ -970,4 +972,4 @@ def write_site(result: dict, out: Path, ch_index: dict, video_owner: dict, title
         for i, rows in enumerate(buckets):
             tb += write(ldir, f"{t}-{i}.json", {"cols": row_cols, "rows": rows})
         sizes[f"links/{t}-*.json ({nb} files)"] = tb
-    return {"sizes": sizes, "counts": counts}
+    return {"sizes": sizes, "counts": counts, "channels": channels_of}

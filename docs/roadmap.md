@@ -1,9 +1,11 @@
 # YouTube Business: roadmap
 
-A private research portal for one person (Abhi). It tracks 130 YouTube channels in the "grow a business with YouTube, content, AI and automation" niche, and answers two questions every day:
+A private research portal for one person (Abhi). It tracks 165 YouTube channels in the "grow a business with YouTube, content, AI and automation" niche, and answers two questions every day:
 
 1. **What is trending in the niche right now?** New videos, across all channels, that are beating their own channel's normal pace.
-2. **What is evergreen in the niche?** Old videos, across all channels, that are still pulling more views than the channel's new uploads.
+2. **What is evergreen in the niche?** Old videos, across all channels, that are still pulling more views than the channel's new uploads, steadily, day after day.
+
+Plus a daily view of **what moved today**: every video at least 24 hours old that gained 1,000+ views in the last 24 hours, with its outlier score against the channel's new uploads and its share of the channel's day (24 h movers, section 7.6).
 
 Topics (which subjects keep winning) are worked out **manually, locally, with an LLM in Claude Code**, from the data this portal collects. Nothing about topics is computed automatically.
 
@@ -15,7 +17,7 @@ Topics (which subjects keep winning) are worked out **manually, locally, with an
 
 | Area | Decision |
 |---|---|
-| Channels | 130, from the Tracker sheet, exported as `config/channels.csv` (name, handle, channel_id, niche, language, country, url) |
+| Channels | 165 (started as 130 from the Tracker sheet, cleaned up Dec 2026; Hindi channels moved to a separate list), exported as `config/channels.csv` (name, handle, channel_id, niche, language, country, url) |
 | Languages | Hindi, English, Hinglish. No South Indian languages |
 | Videos tracked | **Every video of every channel** (about 80,600 at start), long videos and Shorts |
 | Run frequency | **Once a day**, about 06:00 IST, via cron-job.org → `workflow_dispatch` (same pattern as News Hub) |
@@ -174,6 +176,13 @@ erDiagram
         int g1
         int g7
         real vph
+        int m1
+        real share
+        real xr
+        int d7
+        int k7
+        int d28
+        int k28
     }
     VIDEO_TAGS {
         text video_id FK
@@ -192,6 +201,7 @@ Notes:
 - `has_paid_promotion`: from `paidProductPlacementDetails.hasPaidProductPlacement`. This is the creator's own "includes paid promotion" declaration. Creators who don't tick it are not flagged (iteration 2 catches some of those from the description).
 - `description`: stored **zlib-compressed** (read it with `db.unpack_text()`), and rewritten only when `description_hash` changes. `description_storage` in `settings.yaml` chooses `all` (every video's full text, the default) or `promoted` (full text only for paid-promotion videos; every video still keeps `first_link` and `description_hash`).
 - `first_link`: the first `http(s)://` URL in the description, as written (no redirects followed in iteration 1). `first_link_domain`: its host, lower-case, without `www.`.
+- `VIDEO_SCORES` columns added in schema v4 (section 7.6): `m1` views gained in 24 h (videos 24 h+ old), `share` of the channel's day, `xr` outlier vs new uploads (`m1` ÷ median `m1` of the channel's 8–90-day uploads); for old videos `d7`/`k7` and `d28`/`k28`, days beating the channel's new uploads and days known, last 7 and 28.
 - `VIDEO_SNAPSHOTS`, `VIDEO_SCORES` and `VIDEO_TAGS` are purged beyond 29 days. `CHANNEL_SNAPSHOTS` too.
 - `CHANNELS.description` (About text) and `CHANNELS.published_at` (join date) were added in schema version 3; `db.migrate()` upgrades older databases in place.
 - `RUNS` keeps one row per run (start, finish, quota used, stopped early, notes); the site shows the last 14.
@@ -229,6 +239,7 @@ stateDiagram-v2
 | New | 0–7 days | **Trending** |
 | Recent | 8–90 days | **Rising** |
 | Old | over 90 days | **Evergreen**, **Strong evergreen** |
+| 24 h or older | – | Listed on **24 h movers** (no tag; section 7.6) |
 
 ### 7.2 Flow
 
@@ -257,8 +268,10 @@ flowchart TD
     E2 -- No --> E4[Norm = 3x median 7-day gain<br/>of channel's old videos]
     E3 --> E5{>= 1x norm AND<br/>>= 1,000 views in 7 days?}
     E4 --> E5
-    E5 -- Yes --> EV[EVERGREEN]
-    EV --> E6{Evergreen in 3 of last 4<br/>weekly checkpoints?}
+    E5 -- Yes --> E7{Beat new uploads<br/>day by day on 4+ of<br/>the last 7 days? 7.6}
+    E7 -- Yes --> EV[EVERGREEN]
+    E7 -- No, one spike --> N
+    EV --> E6{Beat new uploads on 20+<br/>of the last 28 days,<br/>21+ days known?}
     E6 -- Yes --> SE[STRONG EVERGREEN]
     T5 -- No --> N[No tag today]
     R5 -- No --> N
@@ -266,6 +279,8 @@ flowchart TD
 ```
 
 ### 7.3 Rules in full
+
+> **Replaced on 2026-12-24 by section 7.7** (outlier vs the 10 uploads before the video, age shape, no 1,000-view floors). Sections 7.2–7.5 are kept as the history of the first rules.
 
 All values live in `config/settings.yaml` (section 11).
 
@@ -285,13 +300,16 @@ All values live in `config/settings.yaml` (section 11).
 **Evergreen (over 90 days)**
 - Measure: `g7`.
 - Norm: the median `g7` of the same channel's **recent** videos (8–90 days, same format, latest 30, minimum 5). This answers "is this old video earning more this week than the channel's new uploads?"
-- Tag when `g7` is at least **1×** that norm and at least **1,000**. Beating the channel's new videos is already rare for an old video.
+- Tag when `g7` is at least **1×** that norm and at least **1,000**, **and** the video beat the channel's new uploads **day by day on at least 4 of the last 7 days** (section 7.6). The weekly total alone can be one spike day (a share or an embed); the daily check keeps only steady videos.
 - Also record `g1` (last-24h gain) for display.
 
-**Strong evergreen**
-- Evergreen at **3 or more of the last 4 weekly checkpoints** (days 0, −7, −14, −21, each using its own `g7`). This needs 28 days of snapshots.
+**Strong evergreen** (changed 2026-12-08)
+- Evergreen today **and** beat the channel's new uploads on **20 or more of the last 28 days**, with at least **21** of those days known (a missed run is unknown, not a fail). Section 7.6.
+- Before: evergreen at 3 of the last 4 weekly checkpoints. The daily count is harder to fool and starts as soon as 22 daily snapshots exist, instead of waiting for weekly tags to build up.
 
 ### 7.4 Fallbacks (not enough history)
+
+> Replaced by section 7.7: no channel-baseline or subscriber fallbacks. Fewer than 5 earlier uploads means no score.
 
 | Case | Fallback |
 |---|---|
@@ -300,7 +318,8 @@ All values live in `config/settings.yaml` (section 11).
 | Last resort (no baseline, or fewer than 5 same-age videos to compare) | `measure / (subscribers / 1,000)` compared with the niche median of the same value. Rare after the first days |
 | Evergreen: channel has no recent uploads (19 channels in the current list) | Norm = 3 × median `g7` of the channel's **old** videos (minimum 10). The old video must clearly beat its own back catalogue |
 | Warm-up, first 7 days of the system | Only day-1 and 24 h measures exist. Trending uses the channel baseline. Rising and evergreen start on day 8 |
-| Strong evergreen | Starts on day 29 |
+| Daily checks (section 7.6): fewer than 5 new uploads that day | Widen to 8–180 days; else 3 × median of the channel's old videos that day (minimum 10); else that day is unknown |
+| Strong evergreen | Starts once 21 daily gains are known (about day 22) |
 
 Every tag records its `basis` (`channel_norm`, `channel_baseline`, `subs_fallback`, `old_catalogue`) so the page can show how it was judged.
 
@@ -318,7 +337,7 @@ Why the baseline replaced subscribers as the main fallback (2026-12-08): on the 
 | Fallback cases (section 7.4) | The fallback ratio, with `basis` showing which rule was used |
 | Live, upcoming, or no gain data yet | No score (shown as "–", listed last) |
 
-Stored in `VIDEO_TAGS` as `ratio` for tagged videos, and in a `VIDEO_SCORES` row (video_id, score_date, outlier, basis, g1, g7, vph) for every video; both purged after 29 days.
+Stored in `VIDEO_TAGS` as `ratio` for tagged videos, and in a `VIDEO_SCORES` row (video_id, score_date, outlier, basis, g1, g7, vph, and the section 7.6 columns) for every video; both purged after 29 days.
 
 **Every list page is sorted by outlier score, highest first.** Two alternative sorts are one click away:
 
@@ -326,17 +345,143 @@ Stored in `VIDEO_TAGS` as `ratio` for tagged videos, and in a `VIDEO_SCORES` row
 2. **Raw gain** (24 h or 7 d): finds the biggest absolute demand.
 3. **Per 1,000 subscribers**: finds small-channel breakouts.
 
-All videos come **from all 130 channels together**. Filters on every list: niche, language, country, format (long or short), channel, age range, basis, and a title search.
+All videos come **from all 165 channels together**. Filters on every list: niche, language, country, format (long or short), channel, age range, basis, and a title search.
+
+### 7.6 Daily checks and 24 h movers (added 2026-12-08)
+
+Two gaps in the weekly rules: a 7-day total can be **one spike day**, and nothing asked "**which video, of any age, got the most views today?**". Both are answered from the snapshots we already take. **No extra API calls.**
+
+**Building block: daily gains.** Every video has one snapshot a day. The gain for a day is the difference between that day's snapshot and the one before, scaled to exactly 24 h (the same `gain()` as everywhere else; the earlier snapshot must be 18–36 h before). If a run was missed, the gap is too long and that day is **unknown**, never guessed. With 29 days of snapshots kept, each video has up to **28 daily gains**, indexed by the IST date of the snapshot that ends the day.
+
+```
+snapshots   Dec 1   Dec 2   Dec 3   (missed)  Dec 5
+views       50,000  51,600  53,300     –      56,700
+daily gain     –    +1,600  +1,700  unknown   unknown (48 h gap)
+```
+
+**Yardstick: what the channel's new uploads got that day.** For channel C, format F (long or Short, never mixed) and day d:
+
+```
+recent_norm(C, F, d) = median gain on day d of C's videos of format F
+                       that were 8–90 days old on day d (latest 30)
+    fewer than 5 → widen to 8–180 days
+    still fewer  → 3 × median gain that day of C's old videos (91+ days; needs 10)
+    still fewer  → unknown
+```
+
+Same day against same day, so weekend dips and channel-wide swings cancel out.
+
+```mermaid
+flowchart LR
+    S[29 daily snapshots<br/>per video] --> G[Daily gains<br/>up to 28 per video<br/>missed day = unknown]
+    G --> N[Yardstick per channel,<br/>format and day:<br/>median of new uploads 8-90 d]
+    G --> M[24 h movers<br/>today's gain, share of<br/>the channel's day,<br/>outlier vs new uploads]
+    N --> M
+    G --> D[Old videos: day by day,<br/>gain >= yardstick?]
+    N --> D
+    D --> E7[Evergreen needs<br/>4+ of last 7 days]
+    D --> E28[Strong evergreen needs<br/>20+ of last 28 days]
+```
+
+**1. 24 h movers** (`movers.html`, videos at least 24 hours old; younger ones are on Trending only). Changed 2026-12-09 to the owner's formula:
+
+```
+m1        = views gained in the last 24 h (video at least 24 h old)
+new_med   = median m1 of the channel's uploads aged 8–90 days, same format,
+            not the video itself (needs 5; else no score)
+outlier   = m1 ÷ new_med            e.g. new_med 100, video 200 → 2×
+share     = m1 ÷ everything the channel gained today (day-1 videos' views since upload included)
+listed if m1 ≥ 1,000
+old beating new = 91+ days old AND outlier ≥ 1
+```
+
+No fallbacks here: if a channel has fewer than 5 uploads aged 8–90 days, the movers page shows no outlier for it (the evergreen daily check below keeps its fallbacks).
+
+| Show filter | Keeps |
+|---|---|
+| All videos | every row, sorted by views in 24 h |
+| Old beating new | 91+ days old **and** outlier ≥ 1: old videos out-earning the channel's new uploads today (early evergreen signal, same day) |
+| Hide new uploads | older than 7 days (Trending already covers the newest) |
+
+```
+Channel X today: new uploads' median 1,500 a day; channel total 45,000
+"How I budget…"  3 yrs  +18,400  41%  12.3×  ← old beating new
+"Tax tips"       8 mo    +1,900   4%   1.3×   ← old beating new
+"New upload"     2 d    +12,100  27%            (hidden by "Hide new uploads")
+```
+
+**2. Evergreen: daily consistency.** For an old video, each of the last 7 days is *beat* (gain ≥ yardstick), *miss*, or *unknown*. Evergreen needs the weekly rule **and 4 or more beats**. Fewer than 4 known days cannot pass: no tag on missing data.
+
+```
+new uploads ≈ 1,430 a day          Mon    Tue   Wed   Thu   Fri   Sat   Sun   week     beats
+Video A (one spike)             10,000    300   300   300   300   300   300   11,800   1/7  ✗
+Video B (steady)                 1,600  1,700 1,500 1,800 1,600 1,700 1,900   11,800   7/7  ✓
+```
+
+Both pass the weekly rule at 1.18×; only B is evergreen.
+
+**3. Strong evergreen: days, not weekly tags.** Evergreen today, 20+ beats in the last 28 days, 21+ days known.
+
+**4. Shown on the site.** "Days beating new" on Evergreen (`6/7`), Strong evergreen (`23/28`) and 24 h movers (the 7-day count for old videos).
+
+Cost: about 130 channels × ~80,000 videos × 28 days of subtraction in the classify step, a few seconds; one extra JSON file (`movers.json`).
+
+### 7.7 Outlier vs the 10 uploads before, with an age shape (2026-12-24)
+
+Why: the first rules inflated scores (58× where vidIQ showed 3.25×, 794× on Rising,
+21,082,569× for one Short whose niche median was 0) and the 1,000-view floors hid small
+channels' hidden gems. vidIQ's breakout score and 1of10's score were decoded from real
+pages: both divide a video's views by the median views of ~10 neighbouring uploads of
+the same format. We use vidIQ's version ("10 before": stable, history never changes)
+plus our own age adjustment for young videos.
+
+**Steps, every video, every day, long and Shorts apart**
+
+1. **Views**: the latest snapshot.
+2. **Normal** = median views of the **10 uploads before it** on its channel, same format.
+   Fewer than 5 earlier uploads: no score.
+3. **Age shape** (videos under 28 days): for every video under 28 days and each of its
+   snapshots, `views ÷ its normal` at that age. Per format and age band (0–6 h, 6–12 h,
+   12–24 h, day 2 … day 28) the median, fitted to a curve that never falls with age,
+   capped at 1. Bands with under 10 videos borrow the nearest band. Stored daily in
+   table `shape (computed_on, format, age_band, median_ratio, used_ratio, videos_used)`.
+   At 28+ days the shape is 1.
+4. **Expected** = normal × shape (never below 10 views). **Outlier** = views ÷ expected.
+5. **Momentum**: views gained over 24 h, 48 h, 72 h, 7, 14 and 28 days, each ÷ the median
+   gain over the same window of the channel's uploads aged 8–90 days, same format
+   (8–180 if under 5; else 3× its old videos' median, minimum 10). Stored as `x1`/`xr`,
+   `x2`, `x3`, `x7`, `x14`, `x28` with `mbasis` (recent, wide, old_catalogue).
+
+**Tags**
+
+| Tab | Age | Rule |
+|---|---|---|
+| Trending | 0–7 days | outlier ≥ 2, 100+ views |
+| Rising | 8–90 days | outlier ≥ 2 **and still gaining**: 10%+ of its views in the last 7 days, 50+ in 7 days |
+| Evergreen | 91+ days | `x7` ≥ 3 (week vs new uploads), beat new uploads on 4 of the last 7 days, 100+ in 7 days |
+| Strong evergreen | 91+ days | evergreen and 20 of the last 28 days (21+ known) |
+| Movers | any | listed when it gained 100+ views a day over any window; the page picks the window |
+
+Example: Skill Leap AI, "ChatGPT Makes Videos Now?", 6 days old, 181,658 views. Normal
+19,834 (10 long videos before it). Shape at day 7 = 0.66. Expected 13,021. Outlier 13.9×.
+
+**Stored per video per day** (`video_scores`): outlier, normal, n_prev, shape, expected,
+g1, g2, g3, g7, g14, g28, xr (24 h), x2, x3, x7, x14, x28, mbasis, d7/k7/d28/k28, share.
+
+**Site**: every list has a Long / Shorts switch (radio buttons, Long by default; the
+choice carries across the menu), tag and minimum-views filters, and Download CSV with
+every number above. The channel page's Videos and Promoted videos tabs and its "What
+drove views" table have the same switch.
 
 ## 8. Warm-up timeline
 
 | Day | What works |
 |---|---|
 | 1 | Backfill done. Channel list and all videos visible; no gains yet |
-| 2 | 24 h gains and the day-1 views-per-hour measure. Trending through the subscriber fallback |
-| 8 | 7-day gains. Rising and evergreen start |
+| 2 | 24 h gains and the day-1 views-per-hour measure. Trending through the channel baseline. 24 h movers starts (outlier vs new uploads from day 9, when 8–90-day uploads have 24 h gains) |
+| 8 | 7-day gains. Rising and evergreen start (evergreen also needs 4 beaten days of the last 7) |
 | ~15–28 | Channel norms for trending fill in as new uploads collect same-age history |
-| 29 | Strong evergreen starts |
+| ~22 | Strong evergreen starts (21 known daily gains) |
 
 ---
 
@@ -377,11 +522,12 @@ All pages are static HTML and JS reading JSON written by step K. Every page show
 |---|---|---|---|---|---|
 | 1 | Trending | `index.html` | `trending.json` | Videos tagged trending (0–7 days). Columns: thumbnail, title, channel, age, views now, 24 h gain, views per hour, outlier score, basis | Outlier score, descending |
 | 2 | Rising | `rising.html` | `rising.json` | Videos tagged rising (8–90 days). Columns: age, views now, 7-day gain, 24 h gain, outlier score, basis | Outlier score, descending |
-| 3 | Evergreen | `evergreen.html` | `evergreen.json` | Videos tagged evergreen this week (over 90 days old). Columns: age (months), views now, 7-day gain, 24 h gain, outlier score, weeks tagged (of 4), basis | Outlier score, descending |
-| 4 | Strong evergreen | `strong-evergreen.html` | `strong_evergreen.json` | Videos evergreen in 3 or more of the last 4 weekly checkpoints. Columns as Evergreen, plus each of the 4 weekly scores | Outlier score (this week), descending; ties by average of the 4 weekly scores |
+| 3 | Evergreen | `evergreen.html` | `evergreen.json` | Videos tagged evergreen this week (over 90 days old). Columns: age (months), views now, 7-day gain, 24 h gain, outlier score, days beating new uploads (of the last 7), basis | Outlier score, descending |
+| 4 | Strong evergreen | `strong-evergreen.html` | `strong_evergreen.json` | Evergreen today and beating new uploads on 20+ of the last 28 days. Columns as Evergreen, with days beating new (of 28) and the 4 weekly outlier scores | Outlier score (this week), descending; ties by average of the 4 weekly scores |
+| 12 | 24 h movers | `movers.html` | `movers.json` | Section 7.6. Videos 24 h+ old with 1,000+ views in 24 h: views in 24 h, outlier vs new uploads (24 h views ÷ median of the channel's 8–90-day uploads), share of the channel's day, days beating new (7, old videos), 7-day gain. Show filter: All, Old beating new, Hide new uploads | Views in 24 h, descending |
 | 5 | Promoted | `promoted.html` | `promoted.json` | Every video with `has_paid_promotion = true`. Columns: thumbnail, title, channel, age, views, 24 h gain, VPH, outlier score, the description link most likely to be the promotion (section 17; first link if none is typed), its domain and type. Summary block by domain: which sponsors or products appear most, across how many channels | Outlier score, descending |
 | 6 | All videos | `videos.html` | `all_videos.json` (compact rows) | Every tracked video (~80,600): title, channel, age, format, views, 24 h gain, 7-day gain, outlier score, current tag if any. Paginated at 100, with title search. Shows near-misses (for example 1.8× when trending needs 2×) | Outlier score, descending |
-| 7 | Channels | `channels.html` | `channels.json` | All 130 channels: subscribers, 7-day change, views gained in 24 h and 7 d, video count, uploads in 30 days, last upload, sponsors in 90 days, last sponsor, counts of trending / rising / evergreen / strong evergreen / promoted videos, and the channel's own email under its name. Click → Channelytics. At the bottom, **Run history** (last 14 runs: when, how long, quota, result; tags per day); `channels.html#runs` opens it | Number of tagged videos, descending |
+| 7 | Channels | `channels.html` | `channels.json` | All 165 channels: subscribers, 7-day change, views gained in 24 h and 7 d, video count, uploads in 30 days, last upload, sponsors in 90 days, last sponsor, counts of trending / rising / evergreen / strong evergreen / promoted videos, and the channel's own email under its name. Click → Channelytics. At the bottom, **Run history** (last 14 runs: when, how long, quota, result; tags per day); `channels.html#runs` opens it | Number of tagged videos, descending |
 | 8 | Video detail | `video.html?id=` | `videos/<id>.json` (only for tagged and promoted videos) | Section 9A: metric tiles, 24 h / 7 days / 28 days / All tabs, 28-day VPH chart. Untagged videos show the row data from All videos | – |
 | 11 | Channelytics | `channel.html?id=` | `channels/<id>.json` | Section 18: one channel at a glance: About, views gained, frequency, promotions, own links and contacts, videos | – |
 | 9 | Topics | `topics.html` | `topics.json` | The latest **manual** topic session (section 10), with its run date. Empty until the first run | As the session sets it |
@@ -490,8 +636,17 @@ evergreen:
   norm_min: 5
   old_catalogue_multiplier: 3.0
   old_catalogue_min: 10
-  strong_weeks_required: 3
-  strong_weeks_window: 4
+  daily_window: 7            # section 7.6: beat new uploads on ...
+  daily_beat_min: 4          # ... 4+ of the last 7 days
+  strong_window_days: 28
+  strong_beat_min: 20        # strong: 20+ of the last 28 days
+  strong_known_min: 21       # ... with 21+ days known
+  strong_weeks_window: 4     # site only: weekly outlier scores shown
+
+movers:
+  min_gain_24h: 1000
+  old_age_days: 91
+  hide_new_days: 7
 
 fallback:
   ratio_min: 2.0
@@ -571,7 +726,7 @@ Concurrency group `radar` (no overlapping runs), timeout 60 minutes, permissions
 
 ## 14. Phases and tasks
 
-**Status, 2026-12-08:** Phases 0 to 4c, Channelytics (4d) and the site polish (4e) are built, tested (86 unit tests run in every workflow) and live. The first daily runs are in; several "done when" checks need days of data (three runs in a row, plausible tag counts, the 50-video hand check of link types). Phase 5 starts after 2026-12-15, once a week of snapshots exists.
+**Status, 2026-12-08:** Phases 0 to 4c, Channelytics (4d) and the site polish (4e) are built, tested and live. Phase 4f (daily checks and 24 h movers) is built and tested (96 unit tests run in every workflow). The first daily runs are in; several "done when" checks need days of data (three runs in a row, plausible tag counts, the 50-video hand check of link types). Phase 5 starts after 2026-12-15, once a week of snapshots exists.
 
 ### Phase 0: setup
 - [x] Create repo `youtube-business` (public code). Pages source: **GitHub Actions**.
@@ -638,6 +793,13 @@ Concurrency group `radar` (no overlapping runs), timeout 60 minutes, permissions
 - [x] Run history on the Channels page (`channels.html#runs`).
 - [x] Failure alert: the health check fails the run, and GitHub emails the owner.
 
+### Phase 4f: daily checks and 24 h movers (section 7.6)
+- [x] Daily gains for every video (up to 28), and the per-day yardstick from the channel's new uploads.
+- [x] Evergreen needs 4+ beaten days of the last 7; strong evergreen 20+ of the last 28 (replaces 3 of 4 weekly tags).
+- [x] Schema v4: `m1`, `share`, `xr`, `d7`, `k7`, `d28`, `k28` in `VIDEO_SCORES`.
+- [x] `movers.json` and `movers.html` with the Show filter (All, Old beating new, Hide new uploads); "Days beating new" on the Evergreen pages.
+- **Done when:** after about 2026-12-15, the Evergreen list holds steady videos (spot-check 10: most show 5+ of 7 days), and "Old beating new" lists real old videos, not only one-day spikes.
+
 ### Phase 5: manual topics (option A), after 2026-12-15
 - [ ] `fetch_site_data.py`: downloads the site JSON into `local/` and builds `local/topic_input.json`.
 - [ ] `docs/topic-session.md`: instructions for Claude Code (clustering rules, the "2+ channels" signal, output schema).
@@ -651,7 +813,7 @@ Concurrency group `radar` (no overlapping runs), timeout 60 minutes, permissions
 - [ ] Cold tier (section 6) if quota gets tight.
 - [x] Failure alert: done in Phase 4e (health check step).
 - [x] `meta.json` history: last 14 runs and tags per day, on the Channels page (Phase 4e).
-- [ ] Site behind Cloudflare Access if you want it fully private (section 16, item 1).
+- [ ] Site behind Cloudflare Access: planned, see section 19 (Cloudflare Pages deployment plan).
 - [ ] Early tracking: a 3-hourly workflow for videos under 48 hours old (section 9A), if you want the first-day curve.
 
 ---
@@ -672,7 +834,7 @@ Concurrency group `radar` (no overlapping runs), timeout 60 minutes, permissions
 
 ## 16. Open decisions (current iteration)
 
-1. **Site visibility.** Open. Today the site is a public GitHub Pages URL. Since it now lists creators' emails and WhatsApp numbers, a login is advisable. The simplest route: move hosting to Cloudflare Pages (free; the workflow deploys with `wrangler` instead of `deploy-pages`) and put Cloudflare Access in front of it (free for up to 50 users, login by a one-time code sent to an allowed email). GitHub Pages itself cannot require a login on a free plan, so Access needs the site on a Cloudflare-served domain. The Phase 5 fetch script then needs an Access service token.
+1. **Site visibility.** Open. Today the site is a public GitHub Pages URL. Since it now lists creators' emails and WhatsApp numbers, a login is advisable. The simplest route: move hosting to Cloudflare Pages (free; the workflow deploys with `wrangler` instead of `deploy-pages`) and put Cloudflare Access in front of it (free for up to 50 users, login by a one-time code sent to an allowed email). GitHub Pages itself cannot require a login on a free plan, so Access needs the site on a Cloudflare-served domain. The Phase 5 fetch script then needs an Access service token. *Plan agreed 2026-12-08, to be done later: section 19.*
 2. **Artifact visibility.** *Decided 2026-12-08: no database artifact; the Actions cache is the only copy. If it is lost, the next run backfills again (~3,400 units) and history restarts.* Background: in a public repo, the 1-day DB artifact can be downloaded by any signed-in GitHub user. If that matters, make the repo private (Pages on a private repo needs GitHub Pro) or deploy the site to Cloudflare Pages instead.
 3. **Floors.** 1,000 views may be high for small Hindi channels. Consider per-language floors after two weeks of data.
 4. **Cold tier.** Off at start; switch on only if needed.
@@ -757,3 +919,82 @@ A **Contact** strip under the About text shows the channel's own emails and What
 **Short links.** A sponsor's short links get a row each (each is a different deal); affiliate short links (gear lists, thousands on some channels) stay grouped by host.
 
 **Emails and WhatsApp (link analysis).** `links.py` type `email`: addresses in the text, also hidden forms ("name [at] site [dot] com", "name (at) site.com"); a run-on address ("site.comthanks") is cut back to a common TLD. Markers: Own (in most of the channel's videos, or matching its name), Someone else, Business inquiries (business, collab, sponsor, booking wording on the line or its heading). A line holding an email is never a heading. WhatsApp: wa.me and api.whatsapp.com/send?phone= links, and a phone number on a line saying WhatsApp, each number its own Social item (`s:whatsapp:contacts:<number>`). The Links page has an Emails tab.
+
+---
+
+## 19. Cloudflare Pages deployment plan (future: private site)
+
+**Status:** planned, agreed 2026-12-08, not started. The owner already has a Cloudflare account.
+
+**Why:** the site now lists creators' emails and WhatsApp numbers. On GitHub's free plan, Pages is always public, even from a private repo; a password typed into the page would not protect the JSON files. So the site moves to **Cloudflare Pages** with **Cloudflare Access** in front of it.
+
+**What changes:** only where the built `site/` folder is uploaded. GitHub Pages is not used at all: the daily run builds `site/` on the GitHub runner as today and uploads it straight to Cloudflare Pages. Fetching, classification, the cache, the tests and the site code stay the same.
+
+```
+TODAY   cron-job.org ─► GitHub Actions ─► build site/ ─► GitHub Pages ─────────────────────────► anyone with the link
+AFTER   cron-job.org ─► GitHub Actions ─► build site/ ─► Cloudflare Pages ─► Cloudflare Access ─► allowed emails only
+                                                         GitHub Pages: switched off
+```
+
+```mermaid
+flowchart LR
+    CRON["cron-job.org<br/>06:00 IST"] -->|workflow_dispatch| GHA["GitHub Actions<br/>daily.yml"]
+    CACHE[("Actions cache<br/>radar.sqlite")] <--> GHA
+    GHA <-->|Data API| YT[("YouTube")]
+    GHA -->|"wrangler pages deploy site/"| CFP["Cloudflare Pages<br/>youtube-business.pages.dev"]
+    CFP --- ACC{"Cloudflare Access<br/>email + one-time code"}
+    ACC -->|allowed| YOU(["Owner, browser"])
+    ACC -.->|blocked| OTHER(["Anyone else"])
+    TOPIC["Phase 5 fetch script"] -->|service token| ACC
+```
+
+### What lives where
+
+| Thing | Where | Who can see it |
+|---|---|---|
+| Code, `channels.csv`, docs | GitHub repo (stays **public**) | Anyone: no data in it |
+| Database | GitHub Actions cache | Only the repo's workflows |
+| `YOUTUBE_API_KEY`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | GitHub Secrets | Nobody after saving |
+| Site files (HTML, JS, JSON with emails) | Cloudflare Pages | Only people Access lets in |
+| Allowed emails, login sessions | Cloudflare Access (dashboard) | Owner |
+
+**Login data:** none is stored by this project. There are no passwords: Access emails a one-time code to an allowed address and keeps the session in a browser cookie (24 h by default). The allowed list is a set of emails in the Cloudflare dashboard; adding or removing a person needs no code change.
+
+### Free-plan limits (checked against the site on 2026-12-08; confirm on Cloudflare's pricing page when starting)
+
+| Limit (free) | Site today | Note |
+|---|---|---|
+| 20,000 files per deployment | 3,995 | `videos/*.json` (~3,700) grows with tagged videos; bundle them if it ever nears the limit |
+| 25 MB per file | largest `all_videos.json` 10.5 MB | split it if it nears the limit |
+| 500 deployments a month | ~30–40 | one a day plus manual runs |
+| Bandwidth, requests (static files) | – | unlimited |
+| Access: 50 users | 1 | |
+
+### Steps
+
+| # | Who | Step |
+|---|---|---|
+| 1 | Owner | In Cloudflare: create a Pages project `youtube-business` (Direct Upload), and an API token with **Cloudflare Pages: Edit**. Note the account ID |
+| 2 | Owner | Add GitHub secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` |
+| 3 | Claude | `daily.yml`: replace `upload-pages-artifact` + `deploy-pages` with `cloudflare/wrangler-action` running `pages deploy site --project-name=youtube-business --branch=main`; drop the `pages: write` and `id-token: write` permissions and the `github-pages` environment. The version stamp and health check stay |
+| 4 | Owner | Cloudflare Zero Trust → Access → add a self-hosted application for **both** `youtube-business.pages.dev` and `*.youtube-business.pages.dev` (every deployment also gets its own address, e.g. `abc123.youtube-business.pages.dev`, which must be covered too). Policy: allow the owner's email; login method: one-time PIN |
+| 5 | Owner + Claude | Run the workflow; check the site opens only after login, and that a deployment address is blocked without login |
+| 6 | Owner | Turn off GitHub Pages (Settings → Pages), so the old public address stops serving data. Update bookmarks to the new address |
+| 7 | Claude | Update README, section 3 diagram, section 13 and the compliance list; `docs/cron-setup.md` is unchanged |
+| 8 | Later (Phase 5) | Access service token for `fetch_site_data.py`, stored in `.env` |
+
+**Optional:** delete old deployments after a few days (Cloudflare keeps every one), with a scheduled cleanup or by hand.
+
+**Done when:** the site opens only for allowed emails, every deployment address is behind Access, GitHub Pages is off, and the daily run deploys to Cloudflare without manual steps.
+
+## 20. Niches (29 Dec 2026)
+
+Every channel has **one main niche** and sometimes **one second niche**. The ten niches, their names and what they cover are in `config/niches.csv`.
+
+- **Stored** in `config/channels.csv` (`niche`, `niche_also`, `status`) and, in the database, as links: `channel_niches(channel_id, niche, is_main)`. A channel and its videos are fetched and stored once.
+- **Niche bar** on every list page: one niche, several, or all; "Include related channels" adds channels with it as their second niche; active / inactive channels. The choice is in the URL (`?niche=ads_marketing,ai_video_content&related=1&status=active`, `?niche=all`) and in every link between pages. A page opened without one starts on `youtube_for_business`.
+- **Filter first, then rank.** Each page keeps only the chosen channels and sorts those. A video's score compares it with its own channel only, so it is the same in every niche. The age shape (section 7.7) is still learned from all channels. Movers opens sorted by "vs new uploads", All videos by the 7-day gain.
+- **Counts** in the menu and on the Links tabs are added up for the choice (`counts_c` and `links_n` in `meta.json`).
+- **Trending** needs 1,000+ views and leaves out videos whose 24 h gain is known and is 0 (`trending.min_views`, `trending.skip_zero_gain`).
+- **A channel taken off the list** is no longer fetched or shown (`active=0`), but its stored data stays. Its statistics still age out after 29 days, like all statistics (section 15).
+- `config/blocked_channels.csv`: channels that must never be added; the daily run skips them.

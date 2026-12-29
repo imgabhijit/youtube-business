@@ -318,7 +318,8 @@ def contacts(groups: dict, n_desc: int) -> list[list]:
 # ---------------------------------------------------------------- build
 
 def build(conn: sqlite3.Connection, out: Path, write, *, tz: ZoneInfo, channel_rows: list,
-          videos: list, latest_views: dict, analysis: dict, top_tag, ref: float | None = None) -> dict:
+          videos: list, latest_views: dict, analysis: dict, top_tag, ref: float | None = None,
+          outlier=lambda vid: None) -> dict:
     """Write channels/<id>.json for every channel. Returns per-channel summary columns
     for channels.json: {cid: {joined, v1, v7, v28, sp90, sp_last}} and the byte size.
 
@@ -373,7 +374,7 @@ def build(conn: sqlite3.Connection, out: Path, write, *, tz: ZoneInfo, channel_r
                          g1.get(v[0]) if win[1]["now"] is not None else None,
                          g7.get(v[0]) if win[7]["now"] is not None else None,
                          top_tag(v[0]), int(bool(v[6])),
-                         ",".join(sorted(types_of.get(v[0], ()), key=TYPE_RANK.get))] for v in vids),
+                         ",".join(sorted(types_of.get(v[0], ()), key=TYPE_RANK.get)), outlier(v[0])] for v in vids),
                        key=lambda x: -(x[2] or 0))
         texts: list[str] = []
         prow = promo_rows(promos, {row[0]: i for i, row in enumerate(vrows)}, texts)
@@ -385,7 +386,7 @@ def build(conn: sqlite3.Connection, out: Path, write, *, tz: ZoneInfo, channel_r
             "promos": {"cols": PROMO_COLS, "rows": prow}, "texts": texts,
             "links": standing_links(groups, analysis["chan_desc"].get(cid, 0)),
             "contacts": (cts := contacts(groups, analysis["chan_desc"].get(cid, 0))),
-            "videos": {"cols": ["id", "t", "p", "f", "v", "d1", "d7", "tag", "paid", "pt"], "rows": vrows},
+            "videos": {"cols": ["id", "t", "p", "f", "v", "d1", "d7", "tag", "paid", "pt", "o"], "rows": vrows},
         }
         size += write(cdir, f"{cid}.json", payload)
         cut90 = ref - 90 * 86400

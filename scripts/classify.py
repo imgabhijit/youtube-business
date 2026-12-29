@@ -1,17 +1,26 @@
-"""Step J: classify videos as trending / rising / evergreen / strong evergreen
-(roadmap section 7), and give every video an outlier score (section 7.5).
+"""Step J: score every video and tag trending / rising / evergreen / strong
+evergreen (roadmap sections 7, 7.6 and 7.7), plus movers numbers over 6 windows.
 
-Every video is compared with its own channel's norm for the same format
-(long or short). Fallbacks (section 7.4) apply when a channel lacks history,
-and each result records its `basis`:
-  channel_norm      the channel's own earlier videos at the same age
-  channel_baseline  speed ÷ the channel's usual views (median of its recent
-                    videos), compared with other videos of the same age and format
-  subs_fallback     last resort: speed per 1,000 subscribers vs the niche
-  old_catalogue     evergreen with no recent uploads
+Outlier score (section 7.7), every video, long and Shorts apart:
+  normal   = median views of the 10 uploads before it on its channel, same format
+             (needs 5; fewer -> no score)
+  shape    = videos under 28 days only: the typical views / normal at that age,
+             learned each day from every channel's recent videos and stored in the
+             `shape` table (1 at 28+ days)
+  expected = normal x shape
+  outlier  = views / expected
 
-All thresholds come from config/settings.yaml. Rerunning on the same day
-replaces that day's scores and tags.
+Tags:
+  trending  0-7 days    outlier >= 2, 1,000+ views, and not known to have gained 0 in 24 h
+  rising    8-90 days   outlier >= 2 and still gaining (10%+ of its views in 7 days)
+  evergreen 91+ days    7-day gain >= 3x the channel's recent uploads' 7-day gain,
+                        and beat them on 4 of the last 7 days
+  strong    evergreen, and beat recent uploads on 20 of the last 28 days
+
+Movers: views gained over 24 h, 48 h, 72 h, 7, 14 and 28 days, each also as
+"x recent uploads" (the median gain over the same window of the channel's 8-90-day
+uploads, same format). All thresholds come from config/settings.yaml. Rerunning on
+the same day replaces that day's scores, tags and shape.
 
 Usage:
     python scripts/classify.py
@@ -19,10 +28,13 @@ Usage:
 
 from __future__ import annotations
 
+import math
 import sqlite3
 import sys
+from array import array
 from collections import defaultdict
 from dataclasses import dataclass, field
+from functools import cached_property
 from datetime import datetime, timedelta, timezone
 from statistics import median
 from zoneinfo import ZoneInfo
@@ -32,18 +44,17 @@ from fetch import load_settings, log
 
 HOUR = 3600.0
 
-# Windows for "24 h ago" and "7 days ago" snapshots, in hours. Daily runs drift,
-# so the snapshot closest to the target inside the window is used and the gain
-# is scaled to exactly 24 h or 168 h.
-WIN_24H = (18.0, 36.0)
-WIN_7D = (144.0, 192.0)
-# Videos published within this many days keep their full series (trending history).
+# Gain windows, in days -> (min, max) hours between the two snapshots. Daily runs
+# drift, so the snapshot closest to the target inside the window is used and the
+# gain is scaled to exactly that many hours.
+WINDOWS = {1: (18.0, 36.0), 2: (40.0, 60.0), 3: (60.0, 90.0), 7: (144.0, 192.0),
+           14: (288.0, 384.0), 28: (600.0, 700.0)}
+WIN_24H = WINDOWS[1]
+WIN_7D = WINDOWS[7]
+# Videos published within this many days keep their full series (shape history).
 HISTORY_DAYS = 40
 # A video needs a snapshot this recent to be classified today.
 FRESH_HOURS = 36.0
-# Floors for norms, so a channel whose norm is 0 does not divide by zero.
-MIN_NORM_VIEWS = 1.0
-MIN_NORM_PER_1K = 0.001
 
 
 def parse_ts(s: str) -> datetime:
@@ -59,15 +70,24 @@ class Video:
     live: str
     t: datetime | None = None          # latest snapshot time
     views: int | None = None
-    g1: float | None = None            # views gained, last 24 h (scaled)
-    g7: float | None = None            # views gained, last 7 days (scaled)
+    gains: dict | None = None          # window days -> views gained (scaled), None = unknown
     series: list[tuple[datetime, int]] | None = None  # recent videos only
+    daily: array | None = None         # views gained on day k (0 = today), NaN = unknown
 
     @property
+    def g1(self):
+        return self.gains.get(1) if self.gains else None
+
+    @property
+    def g7(self):
+        return self.gains.get(7) if self.gains else None
+
+    # Cached: age is read millions of times when building peer lists. Set once `t` is known.
+    @cached_property
     def age_h(self) -> float:
         return (self.t - self.published).total_seconds() / HOUR
 
-    @property
+    @cached_property
     def age_days(self) -> int:
         return int(self.age_h // 24)
 
@@ -75,9 +95,18 @@ class Video:
 @dataclass
 class Result:
     outlier: float | None = None
-    basis: str | None = None
+    basis: str | None = None           # "prev10" when scored
+    normal: float | None = None
+    n_prev: int | None = None
+    shape: float | None = None
+    expected: float | None = None
     vph: float | None = None
     tags: list[tuple[str, float, int]] = field(default_factory=list)  # (tag, ratio, gain)
+    m1: float | None = None            # views gained in the last 24 h (videos 24 h+ old)
+    share: float | None = None         # m1 / all the channel's videos' m1
+    x: dict = field(default_factory=dict)  # window -> gain / recent uploads' median gain
+    mbasis: str | None = None          # yardstick of x: recent, wide, old_catalogue
+    days: tuple | None = None          # (beat 7, known 7, beat 28, known 28), old videos
 
 
 # -- gains ------------------------------------------------------------------
@@ -99,33 +128,20 @@ def gain(series: list[tuple[datetime, int]], i: int, target_h: float,
     return (v_end - best[1]) * target_h / best[0]
 
 
-def trending_bucket(age_days: float, buckets: list[list[float]]) -> int | None:
-    """Index of the trending age bucket (day 1, days 2-3, days 4-7), or None."""
-    for k, (lo, hi) in enumerate(buckets):
-        last = k == len(buckets) - 1
-        if lo <= age_days < hi or (last and lo <= age_days < hi + 1):
-            return k
-    return None
-
-
-def trending_measure(series, i, published, buckets):
-    """(bucket, views-per-hour measure, gain used for the floor) at series[i]."""
-    t, views = series[i]
-    age_h = (t - published).total_seconds() / HOUR
-    b = trending_bucket(age_h / 24, buckets)
-    if b is None:
-        return None
-    if b == 0:  # day 1: views since upload per hour
-        return b, views / max(age_h, 1.0), views
-    g = gain(series, i, 24, WIN_24H)
-    if g is None:
-        return None
-    return b, g / 24, g
+def age_band(age_h: float) -> int:
+    """Shape age band: 0: 0-6 h, 1: 6-12 h, 2: 12-24 h, then 3 = day 2 ... 29 = day 28."""
+    if age_h < 6:
+        return 0
+    if age_h < 12:
+        return 1
+    if age_h < 24:
+        return 2
+    return 2 + int(age_h // 24)
 
 
 # -- loading ----------------------------------------------------------------
 
-def load(conn: sqlite3.Connection, now: datetime):
+def load(conn: sqlite3.Connection, now: datetime, tz: ZoneInfo | None = None, n_days: int = 28):
     videos: dict[str, Video] = {}
     for r in conn.execute("""SELECT v.video_id, v.channel_id, v.published_at, v.format, v.live_state
                              FROM videos v JOIN channels c USING (channel_id)
@@ -134,6 +150,8 @@ def load(conn: sqlite3.Connection, now: datetime):
         videos[r[0]] = Video(r[0], r[1], parse_ts(r[2]), r[3], r[4] or "none")
 
     history_from = now - timedelta(days=HISTORY_DAYS)
+    tz = tz or ZoneInfo("UTC")
+    today = now.astimezone(tz).date()
     cur_id, series = None, []
 
     def finish(vid, s):
@@ -141,10 +159,19 @@ def load(conn: sqlite3.Connection, now: datetime):
         if v is None or not s:
             return
         v.t, v.views = s[-1]
-        v.g1 = gain(s, len(s) - 1, 24, WIN_24H)
-        v.g7 = gain(s, len(s) - 1, 168, WIN_7D)
+        last = len(s) - 1
+        v.gains = {d: gain(s, last, 24 * d, w) for d, w in WINDOWS.items()}
         if v.published >= history_from:
             v.series = s
+        # Daily gains, by the (local) date of the snapshot that ends the day.
+        d = array("d", [math.nan]) * n_days
+        for i in range(1, len(s)):
+            k = (today - s[i][0].astimezone(tz).date()).days
+            if 0 <= k < n_days:
+                g = gain(s, i, 24, WIN_24H)
+                if g is not None:
+                    d[k] = g
+        v.daily = d
 
     for vid, ts, views in conn.execute(
             "SELECT video_id, snap_time, views FROM video_snapshots "
@@ -154,65 +181,82 @@ def load(conn: sqlite3.Connection, now: datetime):
             cur_id, series = vid, []
         series.append((parse_ts(ts), views))
     finish(cur_id, series)
+    return videos
 
-    channels = {}
-    for cid, niche, subs in conn.execute("""
-            SELECT c.channel_id, c.niche,
-                   (SELECT subscribers FROM channel_snapshots s WHERE s.channel_id=c.channel_id
-                    ORDER BY snap_date DESC LIMIT 1)
-            FROM channels c WHERE c.active=1"""):
-        channels[cid] = (niche, subs)
-    return videos, channels
+
+# -- outlier: normal and shape ---------------------------------------------------
+
+def normals(by_cf: dict, sample: int, min_prev: int) -> dict[str, tuple[float, int]]:
+    """video id -> (median latest views of the `sample` uploads before it, how many used).
+    Same channel and format; videos with fewer than `min_prev` earlier uploads get none."""
+    out = {}
+    for lst in by_cf.values():                  # newest first
+        for i, v in enumerate(lst):
+            prev = [p.views for p in lst[i + 1:i + 1 + sample] if p.views is not None]
+            if len(prev) >= min_prev:
+                out[v.id] = (float(median(prev)), len(prev))
+    return out
+
+
+def learn_shape(videos, norm: dict, fmt: str, cfg: dict) -> tuple[dict, list]:
+    """Age band -> shape for one format, and the rows stored in the `shape` table.
+
+    For every video under `shape_max_days` with a normal, each snapshot gives
+    views / normal at that age (one value per video and band: the latest).
+    Per band: the median. The medians are fitted to a curve that never falls with
+    age (weighted by videos); bands with too few videos borrow the nearest band that
+    has enough; capped at 1.
+    """
+    max_band = age_band(cfg["shape_max_days"] * 24) - 1        # day 28 -> band 29
+    per_band: dict[int, list[float]] = defaultdict(list)
+    for v in videos:
+        if v.format != fmt or not v.series or v.id not in norm:
+            continue
+        n = norm[v.id][0]
+        if n <= 0:
+            continue
+        seen = {}
+        for t, views in v.series:
+            b = age_band((t - v.published).total_seconds() / HOUR)
+            if b <= max_band:
+                seen[b] = views / n
+        for b, r in seen.items():
+            per_band[b].append(r)
+    raw = {b: (median(per_band[b]) if per_band[b] else None, len(per_band[b]))
+           for b in range(max_band + 1)}
+    good = [b for b in raw if raw[b][1] >= cfg["shape_min_videos"]]
+    fitted = monotone([(raw[b][0], raw[b][1]) for b in good])
+    fit = dict(zip(good, fitted))
+    used, rows = {}, []
+    for b in range(max_band + 1):
+        if good:
+            src = min(good, key=lambda g: (abs(g - b), g))
+            used[b] = max(min(fit[src], 1.0), cfg["shape_floor"])
+        rows.append((fmt, b, raw[b][0], used.get(b), raw[b][1]))
+    return used, rows
+
+
+def monotone(points: list[tuple[float, int]]) -> list[float]:
+    """Weighted pool-adjacent-violators: the closest non-decreasing fit to (value, weight)."""
+    blocks = []                                   # [mean, weight, count]
+    for val, w in points:
+        blocks.append([val, w, 1])
+        while len(blocks) > 1 and blocks[-2][0] > blocks[-1][0]:
+            v2, w2, n2 = blocks.pop()
+            v1, w1, n1 = blocks.pop()
+            blocks.append([(v1 * w1 + v2 * w2) / (w1 + w2), w1 + w2, n1 + n2])
+    return [v for v, _, n in blocks for _ in range(n)]
 
 
 # -- classification -----------------------------------------------------------
 
-def per_1k(value: float | None, subs: int | None) -> float | None:
-    if value is None or not subs:
-        return None
-    return value / (subs / 1000)
-
-
-def age_band(age_h: float, bucket: int) -> int:
-    """Finer age groups for comparing videos fairly: 0-6 h, 6-12 h, 12-24 h, days 2-3, days 4-7."""
-    if bucket == 0:
-        return 0 if age_h < 6 else (1 if age_h < 12 else 2)
-    return 2 + bucket
-
-
-def rising_band(age_days: int) -> int:
-    """Age groups for rising: 8-14 days, 15-30 days, 31+ days."""
-    return 0 if age_days <= 14 else (1 if age_days <= 30 else 2)
-
-
-def pool_median(pool: dict, niche: str, fmt: str, band: int, skip: str,
-                min_niche: int, min_all: int) -> float | None:
-    """Median of a pool's values, without the video itself: the niche's own if it has
-    enough, else every niche of that format and age band."""
-    vals = [x for vid, x in pool.get((niche, fmt, band), []) if vid != skip]
-    if len(vals) < min_niche:
-        vals = [x for (n, f, b), xs in pool.items() if f == fmt and b == band
-                for vid, x in xs if vid != skip]
-    return median(vals) if len(vals) >= min_all else None
-
-
-def niche_median(values_by_key: dict, niche: str, fmt: str, extra, min_n: int) -> float | None:
-    """Median of per-1,000-subscriber values in the niche; all niches if too few."""
-    vals = values_by_key.get((niche, fmt, extra), [])
-    if len(vals) < min_n:
-        vals = [x for (n, f, e), xs in values_by_key.items() if f == fmt and e == extra for x in xs]
-    return median(vals) if len(vals) >= min_n else None
-
-
 def classify(conn: sqlite3.Connection, settings: dict, now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
-    today = now.astimezone(ZoneInfo(settings["timezone"])).date()
-    tr, ri, ev = settings["trending"], settings["rising"], settings["evergreen"]
-    fb = settings["fallback"]
-    fb_ratio = fb["ratio_min"]
-    buckets = tr["age_buckets"]
-
-    videos, channels = load(conn, now)
+    oc, tr, ri, ev = settings["outlier"], settings["trending"], settings["rising"], settings["evergreen"]
+    tz = ZoneInfo(settings["timezone"])
+    today = now.astimezone(tz).date()
+    n_days = ev["strong_window_days"]
+    videos = load(conn, now, tz, n_days)
     fresh = [v for v in videos.values()
              if v.t is not None and (now - v.t).total_seconds() / HOUR <= FRESH_HOURS
              and v.live not in ("live", "upcoming")]
@@ -228,200 +272,210 @@ def classify(conn: sqlite3.Connection, settings: dict, now: datetime | None = No
     def in_age(v: Video, lo: int, hi: int | None) -> bool:
         return v.age_days >= lo and (hi is None or v.age_days <= hi)
 
-    # Channel baseline: median views of the channel's latest videos of the same format
-    # that are old enough to have settled. Needs `baseline_min` of them.
-    base: dict[tuple[str, str], float | None] = {}
+    # Outlier: normal per video, shape per format and age band.
+    norm = normals(by_cf, oc["sample"], oc["min_prev"])
+    shape, shape_rows = {}, []
+    for fmt in ("long", "short"):
+        shape[fmt], rows = learn_shape(videos.values(), norm, fmt, oc)
+        shape_rows += rows
+    max_age_h = oc["shape_max_days"] * 24
+
+    # Daily yardstick (section 7.6): per channel, format and day, the median views gained
+    # that day by the channel's recent uploads (8-90 days old that day, latest
+    # `norm_sample`); fewer than `norm_min` -> 8-180 days; still fewer -> 3x the median of
+    # its old videos (91+ days, needs `old_catalogue_min`); else unknown (NaN).
+    pub_date = {v.id: v.published.astimezone(tz).date() for v in videos.values()}
+    lo_d, hi_d, wide_d = ri["age_days"][0], ri["age_days"][1], ri["widen_to_days"]
+    day_norm: dict[tuple[str, str], array] = {}
     for key, lst in by_cf.items():
-        vals = [p.views for p in lst if p.views is not None
-                and p.age_days >= fb["baseline_min_age_days"]][:fb["baseline_sample"]]
-        base[key] = max(median(vals), MIN_NORM_VIEWS) if len(vals) >= fb["baseline_min"] else None
+        norms = array("d", [math.nan]) * n_days
+        for k in range(n_days):
+            day = today - timedelta(days=k)
+            recent, wide, old = [], [], []
+            for p in lst:                                      # newest first
+                g = p.daily[k] if p.daily is not None else math.nan
+                if math.isnan(g):
+                    continue
+                a = (day - pub_date[p.id]).days
+                if lo_d <= a <= hi_d and len(recent) < ev["norm_sample"]:
+                    recent.append(g)
+                if lo_d <= a <= wide_d and len(wide) < ev["norm_sample"]:
+                    wide.append(g)
+                if a >= ev["min_age_days"]:
+                    old.append(g)
+            if len(recent) >= ev["norm_min"]:
+                norms[k] = median(recent)
+            elif len(wide) >= ev["norm_min"]:
+                norms[k] = median(wide)
+            elif len(old) >= ev["old_catalogue_min"]:
+                norms[k] = ev["old_catalogue_multiplier"] * median(old)
+        day_norm[key] = norms
 
-    # Trending pool: speed ÷ baseline for every recent video, at every age it was
-    # snapshotted (last ~4 weeks), one value per video and age band.
-    tr_base_pool: dict[tuple, list[tuple[str, float]]] = defaultdict(list)
-    for v in videos.values():
-        bl = base.get((v.channel, v.format))
-        if not v.series or bl is None or v.live in ("live", "upcoming"):
-            continue
-        seen = {}
-        for i in range(len(v.series)):
-            m = trending_measure(v.series, i, v.published, buckets)
-            if m:
-                age = (v.series[i][0] - v.published).total_seconds() / HOUR
-                seen[age_band(age, m[0])] = m[1] / bl          # latest snapshot in the band wins
-        niche = channels.get(v.channel, (None, None))[0]
-        for band, x in seen.items():
-            tr_base_pool[(niche, v.format, band)].append((v.id, x))
+    floor_day = oc["min_yardstick_per_day"]          # yardsticks never below this many views a day
 
-    # Current trending measures (for every new video) and niche pools for fallbacks.
-    current_tr: dict[str, tuple] = {}
-    tr_pool: dict[tuple, list[float]] = defaultdict(list)
-    ri_pool: dict[tuple, list[float]] = defaultdict(list)
-    ri_base_pool: dict[tuple, list[tuple[str, float]]] = defaultdict(list)
+    def day_counts(v: Video) -> tuple[int, int, int, int]:
+        """Days the video beat the yardstick, and days both were known: last 7, last 28."""
+        norms = day_norm.get((v.channel, v.format))
+        beat7 = known7 = beat = known = 0
+        for k in range(n_days):
+            g, n = v.daily[k], norms[k]
+            if math.isnan(g) or math.isnan(n):
+                continue
+            won = g >= max(n, floor_day)
+            known += 1
+            beat += won
+            if k < ev["daily_window"]:
+                known7 += 1
+                beat7 += won
+        return beat7, known7, beat, known
+
+    # Window yardsticks: per channel and format, the gains over each window of its
+    # recent uploads (8-90 days; 8-180 if too few), newest first, and of its old videos.
+    peers: dict[tuple[str, str], dict] = {}
+    keep = ri["norm_sample"] + 1                          # +1: a video skips itself
+
+    def peer_gains(key):
+        if key not in peers:
+            grp = {d: {"recent": [], "wide": [], "old": []} for d in WINDOWS}
+            for p in by_cf[key]:
+                if p.gains is None:
+                    continue
+                for d in WINDOWS:
+                    g = p.gains[d]
+                    if g is None:
+                        continue
+                    if in_age(p, lo_d, hi_d) and len(grp[d]["recent"]) < keep:
+                        grp[d]["recent"].append((p.id, g))
+                    if in_age(p, lo_d, wide_d) and len(grp[d]["wide"]) < keep:
+                        grp[d]["wide"].append((p.id, g))
+                    if p.age_days >= ev["min_age_days"]:
+                        grp[d]["old"].append((p.id, g))
+            peers[key] = grp
+        return peers[key]
+
+    def yardstick(v: Video, d: int) -> tuple[float, str] | None:
+        g = peer_gains((v.channel, v.format))[d]
+        for name in ("recent", "wide"):
+            vals = [x for pid, x in g[name] if pid != v.id][:ri["norm_sample"]]
+            if len(vals) >= ri["norm_min"]:
+                return median(vals), name
+        old = [x for pid, x in g["old"] if pid != v.id]
+        if len(old) >= ev["old_catalogue_min"]:
+            return ev["old_catalogue_multiplier"] * median(old), "old_catalogue"
+        return None
+
+    # 24 h share: its 24 h views / everything the channel gained today (day-1 videos'
+    # views since upload included, so the total is the channel's whole day).
+    day_total: dict[str, float] = defaultdict(float)
     for v in fresh:
-        niche, subs = channels.get(v.channel, (None, None))
-        if v.age_days <= tr["max_age_days"] and v.series:
-            m = trending_measure(v.series, len(v.series) - 1, v.published, buckets)
-            if m:
-                current_tr[v.id] = m
-                x = per_1k(m[1], subs)
-                if x is not None:
-                    tr_pool[(niche, v.format, m[0])].append(x)
-        elif in_age(v, ri["age_days"][0], ri["age_days"][1]) and v.g7 is not None:
-            x = per_1k(v.g7, subs)
-            if x is not None:
-                ri_pool[(niche, v.format, None)].append(x)
-            bl = base.get((v.channel, v.format))
-            if bl is not None:
-                ri_base_pool[(niche, v.format, rising_band(v.age_days))].append((v.id, v.g7 / bl))
+        g = v.g1 if v.age_h >= 24 else float(v.views or 0)
+        if g is not None:
+            day_total[v.channel] += max(g, 0.0)
 
     results: dict[str, Result] = {}
-
-    def evaluate(v: Video, res: Result) -> None:
-        """Apply the age bucket's rule. Leaves res.outlier None when no norm exists yet."""
-        niche, subs = channels.get(v.channel, (None, None))
-        peers = by_cf[(v.channel, v.format)]
-
-        if v.age_days <= tr["max_age_days"]:                       # NEW: trending
-            if v.id not in current_tr:
-                return
-            b, m, floor_gain = current_tr[v.id]
-            norms = []
-            for p in peers:
-                if p.published >= v.published or p.id == v.id or not p.series:
-                    continue
-                best = None
-                for i in range(len(p.series)):
-                    pm = trending_measure(p.series, i, p.published, buckets)
-                    if pm and pm[0] == b:
-                        age = (p.series[i][0] - p.published).total_seconds() / HOUR
-                        if best is None or abs(age - v.age_h) < best[0]:
-                            best = (abs(age - v.age_h), pm[1])
-                if best:
-                    norms.append(best[1])
-                    if len(norms) == tr["norm_sample"]:
-                        break
-            bl = base.get((v.channel, v.format))
-            pm = None if bl is None else pool_median(
-                tr_base_pool, niche, v.format, age_band(v.age_h, b), v.id, fb["pool_min"], tr["norm_min"])
-            if len(norms) >= tr["norm_min"]:
-                ratio, basis, need = m / max(median(norms), MIN_NORM_VIEWS), "channel_norm", tr["ratio_min"]
-            elif pm is not None:
-                ratio, basis, need = (m / bl) / max(pm, 1e-9), "channel_baseline", fb_ratio
-            else:
-                nm = niche_median(tr_pool, niche, v.format, b, tr["norm_min"])
-                x = per_1k(m, subs)
-                if nm is None or x is None:
-                    return
-                ratio, basis, need = x / max(nm, MIN_NORM_PER_1K), "subs_fallback", fb_ratio
-            res.outlier, res.basis = ratio, basis
-            if ratio >= need and floor_gain >= tr["min_gain_24h"]:
-                res.tags.append(("trending", ratio, int(floor_gain)))
-
-        elif v.g7 is None:                                         # no 7-day data yet
-            return
-
-        elif in_age(v, ri["age_days"][0], ri["age_days"][1]):      # RECENT: rising
-            others = [p.g7 for p in peers if p.id != v.id and p.g7 is not None
-                      and in_age(p, ri["age_days"][0], ri["age_days"][1])][:ri["norm_sample"]]
-            if len(others) < ri["norm_min"]:
-                others = [p.g7 for p in peers if p.id != v.id and p.g7 is not None
-                          and in_age(p, ri["age_days"][0], ri["widen_to_days"])][:ri["norm_sample"]]
-            bl = base.get((v.channel, v.format))
-            pm = None if bl is None else pool_median(
-                ri_base_pool, niche, v.format, rising_band(v.age_days), v.id, fb["pool_min"], ri["norm_min"])
-            if len(others) >= ri["norm_min"]:
-                ratio, basis, need = v.g7 / max(median(others), MIN_NORM_VIEWS), "channel_norm", ri["ratio_min"]
-            elif pm is not None:
-                ratio, basis, need = (v.g7 / bl) / max(pm, 1e-9), "channel_baseline", fb_ratio
-            else:
-                nm = niche_median(ri_pool, niche, v.format, None, ri["norm_min"])
-                x = per_1k(v.g7, subs)
-                if nm is None or x is None:
-                    return
-                ratio, basis, need = x / max(nm, MIN_NORM_PER_1K), "subs_fallback", fb_ratio
-            res.outlier, res.basis = ratio, basis
-            if ratio >= need and v.g7 >= ri["min_gain_7d"]:
-                res.tags.append(("rising", ratio, int(v.g7)))
-
-        elif v.age_days >= ev["min_age_days"]:                     # OLD: evergreen
-            recent = [p.g7 for p in peers if p.g7 is not None
-                      and in_age(p, ri["age_days"][0], ri["age_days"][1])][:ev["norm_sample"]]
-            if len(recent) >= ev["norm_min"]:
-                norm, basis = median(recent), "channel_norm"
-            else:
-                old = [p.g7 for p in peers if p.id != v.id and p.g7 is not None
-                       and p.age_days >= ev["min_age_days"]]
-                if len(old) < ev["old_catalogue_min"]:
-                    return
-                norm, basis = ev["old_catalogue_multiplier"] * median(old), "old_catalogue"
-            ratio = v.g7 / max(norm, MIN_NORM_VIEWS)
-            res.outlier, res.basis = ratio, basis
-            if ratio >= ev["ratio_min"] and v.g7 >= ev["min_gain_7d"]:
-                res.tags.append(("evergreen", ratio, int(v.g7)))
-
-    # Every fresh video gets a row (gains and VPH for the site); outlier stays
-    # NULL when it cannot be judged yet, and the site shows "–".
     for v in fresh:
         res = Result(vph=(v.views / max(v.age_h, 1.0)) if v.age_h < 24
                      else (v.g1 / 24 if v.g1 is not None else None))
-        evaluate(v, res)
-        results[v.id] = res
 
-    # Strong evergreen: evergreen at 3+ of the last 4 weekly checkpoints.
-    window, required = ev["strong_weeks_window"], ev["strong_weeks_required"]
-    for vid, res in results.items():
-        ever = next((t for t in res.tags if t[0] == "evergreen"), None)
-        if not ever:
-            continue
-        hits = 1
-        for k in range(1, window):
-            day = today - timedelta(days=7 * k)
-            lo, hi = (day - timedelta(days=1)).isoformat(), (day + timedelta(days=1)).isoformat()
-            if conn.execute("""SELECT 1 FROM video_tags WHERE video_id=? AND tag='evergreen'
-                               AND tag_date BETWEEN ? AND ? LIMIT 1""", (vid, lo, hi)).fetchone():
-                hits += 1
-        if hits >= required:
-            res.tags.append(("strong_evergreen", ever[1], ever[2]))
+        # Outlier, every age.
+        if v.id in norm and v.views is not None:
+            res.normal, res.n_prev = norm[v.id]
+            sh = 1.0
+            if v.age_h < max_age_h:
+                sh = shape[v.format].get(age_band(v.age_h))
+            if sh is not None:
+                res.shape = sh
+                res.expected = max(res.normal * sh, oc["min_expected"])
+                res.outlier = v.views / res.expected
+                res.basis = "prev10"
+
+        # Movers: gains over each window vs the channel's recent uploads.
+        if v.age_h >= 24:
+            res.m1 = v.g1
+        for d in WINDOWS:
+            g = v.gains[d]
+            if g is None or v.age_h < 24 * d:
+                continue
+            ys = yardstick(v, d)
+            if ys is not None:
+                res.x[d] = g / max(ys[0], floor_day * d)
+                if d == 7 or res.mbasis is None:
+                    res.mbasis = ys[1]
+        if res.m1 is not None:
+            tot = day_total[v.channel]
+            res.share = max(res.m1, 0.0) / tot if tot > 0 else None
+
+        # Tags.
+        o = res.outlier
+        if v.age_days <= tr["max_age_days"]:
+            stuck = tr.get("skip_zero_gain") and v.g1 is not None and int(v.g1) == 0
+            if o is not None and o >= tr["ratio_min"] and v.views >= tr["min_views"] and not stuck:
+                res.tags.append(("trending", o, int(v.views)))
+        elif in_age(v, ri["age_days"][0], ri["age_days"][1]):
+            g7 = v.g7
+            if (o is not None and o >= ri["ratio_min"] and g7 is not None
+                    and g7 >= ri["min_gain_7d"] and v.views
+                    and g7 / v.views >= ri["min_recent_share"]):
+                res.tags.append(("rising", o, int(g7)))
+        elif v.age_days >= ev["min_age_days"]:
+            res.days = day_counts(v)
+            x7 = res.x.get(7)
+            if (x7 is not None and x7 >= ev["ratio_min"] and v.g7 >= ev["min_gain_7d"]
+                    and res.days[0] >= ev["daily_beat_min"]):
+                res.tags.append(("evergreen", x7, int(v.g7)))
+                if res.days[3] >= ev["strong_known_min"] and res.days[2] >= ev["strong_beat_min"]:
+                    res.tags.append(("strong_evergreen", x7, int(v.g7)))
+        results[v.id] = res
 
     # Write today's rows (replacing any from an earlier run today).
     d = today.isoformat()
     conn.execute("DELETE FROM video_scores WHERE score_date=?", (d,))
     conn.execute("DELETE FROM video_tags WHERE tag_date=?", (d,))
-    conn.executemany("""INSERT INTO video_scores (video_id, score_date, outlier, basis, g1, g7, vph)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                     [(vid, d, r.outlier, r.basis,
-                       None if videos[vid].g1 is None else int(videos[vid].g1),
-                       None if videos[vid].g7 is None else int(videos[vid].g7), r.vph)
+    conn.execute("DELETE FROM shape WHERE computed_on=?", (d,))
+    as_int = lambda x: None if x is None else int(x)
+    conn.executemany("""INSERT INTO video_scores (video_id, score_date, outlier, basis, g1, g7, vph,
+                            m1, share, xr, d7, k7, d28, k28, normal, n_prev, shape, expected,
+                            g2, g3, g14, g28, x7, x14, x2, x3, x28, mbasis)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                     [(vid, d, r.outlier, r.basis, as_int(videos[vid].g1), as_int(videos[vid].g7), r.vph,
+                       as_int(r.m1), r.share, r.x.get(1), *(r.days or (None, None, None, None)),
+                       r.normal, r.n_prev, r.shape, r.expected,
+                       *(as_int(videos[vid].gains[k]) for k in (2, 3, 14, 28)),
+                       r.x.get(7), r.x.get(14), r.x.get(2), r.x.get(3), r.x.get(28), r.mbasis)
                       for vid, r in results.items()])
     conn.executemany("""INSERT INTO video_tags (video_id, tag_date, tag, ratio, gain, basis)
                         VALUES (?, ?, ?, ?, ?, ?)""",
-                     [(vid, d, tag, ratio, g, r.basis)
+                     [(vid, d, tag, ratio, g, r.mbasis if tag.endswith("evergreen") else r.basis)
                       for vid, r in results.items() for tag, ratio, g in r.tags])
+    conn.executemany("""INSERT INTO shape (computed_on, format, age_band, median_ratio, used_ratio, videos_used)
+                        VALUES (?, ?, ?, ?, ?, ?)""", [(d, *row) for row in shape_rows])
     conn.commit()
 
     summary = defaultdict(int)
     for vid, r in results.items():
         summary["scored"] += r.outlier is not None
         for tag, _, _ in r.tags:
-            summary[f"{tag}:{videos[vid].format}:{r.basis}"] += 1
+            summary[f"{tag}:{videos[vid].format}"] += 1
     summary["fresh"] = len(fresh)
     summary["date"] = d
+    summary["shape"] = {f: {b: round(x, 3) for b, x in shape[f].items()} for f in shape}
     return dict(summary)
 
 
 def report(summary: dict) -> None:
     log(f"Classification for {summary.get('date')}: {summary.get('fresh', 0)} videos with a "
-        f"fresh snapshot, {summary.get('scored', 0)} scored.")
-    totals = defaultdict(int)
-    for k, n in summary.items():
-        if k.count(":") == 2:
-            totals[k.split(":")[0]] += n
+        f"fresh snapshot, {summary.get('scored', 0)} with an outlier score.")
     for tag in ("trending", "rising", "evergreen", "strong_evergreen"):
-        log(f"  {tag}: {totals[tag]}")
-        for k in sorted(k for k in summary if k.startswith(tag + ":")):
-            _, fmt, basis = k.split(":")
-            log(f"      {fmt:5} {basis:14} {summary[k]}")
+        log(f"  {tag:17} long {summary.get(tag + ':long', 0):6}   short {summary.get(tag + ':short', 0):6}")
+    for fmt, sh in (summary.get("shape") or {}).items():
+        if sh:
+            pts = [0, 2, 3, 4, 6, 9, 16, 29]
+            log(f"  shape {fmt:5} " + "  ".join(
+                f"{['0-6h', '12-24h', 'd2', 'd3', 'd5', 'd8', 'd15', 'd28'][i]}={sh.get(b, 0):.2f}"
+                for i, b in enumerate(pts)))
+        else:
+            log(f"  shape {fmt:5} not enough videos yet: under-28-day videos get no score")
 
 
 def main() -> int:

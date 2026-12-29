@@ -1,7 +1,7 @@
 """Fetch step of the daily pipeline (roadmap section 4).
 
-Steps B-I: sync channels with config/channels.csv (removed channels are
-deleted), refresh channel stats and About text daily, backfill every uploads
+Steps B-I: sync channels with config/channels.csv (removed channels are no
+longer tracked or shown; their stored data is kept), refresh channel stats and About text daily, backfill every uploads
 playlist (resumable), check for new uploads, fetch details plus a first snapshot
 for new videos, snapshot every tracked video daily, drop videos missing 2 days in
 a row, and purge statistics older than snapshot_retention_days (29).
@@ -53,36 +53,57 @@ def log(msg: str) -> None:
 
 # -- channels ---------------------------------------------------------------
 
+def blocked_channels() -> set[str]:
+    """Channel IDs that must never be added (blocked_channels.csv beside the channel list)."""
+    path = CSV_PATH.parent / "blocked_channels.csv"
+    if not path.exists():
+        return set()
+    with path.open(encoding="utf-8", newline="") as f:
+        return {r["channel_id"] for r in csv.DictReader(f)}
+
+
 def sync_channels(conn: sqlite3.Connection) -> int:
     """Make the channels table match the CSV.
 
-    Upserts identity columns (stats go elsewhere). A channel no longer in the CSV
-    is deleted with all its videos and snapshots (foreign-key cascade).
+    Upserts identity columns (stats go elsewhere) and the channel's niches: `niche` is
+    the main one, `niche_also` an optional second. A channel no longer in the CSV is set
+    to active=0: it is not fetched or shown any more, but its stored data stays. Channels
+    in blocked_channels.csv (beside the CSV) are never added.
     """
     with CSV_PATH.open(encoding="utf-8", newline="") as f:
         rows = [r for r in csv.DictReader(f) if r.get("channel_id")]
     if not rows:
         raise SystemExit(f"{CSV_PATH} has no channels with a channel_id; refusing to "
                          "delete every channel. Check the file.")
+    blocked = blocked_channels()
+    for r in rows:
+        if r["channel_id"] in blocked:
+            log(f"Channel skipped, it is on the blocked list: {r['name']} ({r['channel_id']})")
+    rows = [r for r in rows if r["channel_id"] not in blocked]
     keep = {r["channel_id"] for r in rows}
-    removed = [(cid, name) for cid, name in conn.execute("SELECT channel_id, name FROM channels")
-               if cid not in keep]
+    removed = [(cid, name) for cid, name in
+               conn.execute("SELECT channel_id, name FROM channels WHERE active=1") if cid not in keep]
     for cid, name in removed:
         n = conn.execute("SELECT COUNT(*) FROM videos WHERE channel_id=?", (cid,)).fetchone()[0]
-        conn.execute("DELETE FROM channels WHERE channel_id=?", (cid,))
-        log(f"Channel removed from CSV: {name} ({cid}); deleted {n} videos and their data.")
+        conn.execute("UPDATE channels SET active=0 WHERE channel_id=?", (cid,))
+        log(f"Channel removed from CSV: {name} ({cid}); no longer tracked, its {n} videos are kept.")
     for r in rows:
         uploads = r.get("uploads_playlist_id") or "UU" + r["channel_id"][2:]
         conn.execute("""
             INSERT INTO channels (channel_id, name, handle, niche, language, country,
-                                  uploads_playlist_id, active)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+                                  uploads_playlist_id, status, active)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
             ON CONFLICT(channel_id) DO UPDATE SET
                 name=excluded.name, handle=excluded.handle, niche=excluded.niche,
                 language=excluded.language, country=excluded.country,
-                uploads_playlist_id=excluded.uploads_playlist_id, active=1
+                uploads_playlist_id=excluded.uploads_playlist_id, status=excluded.status, active=1
         """, (r["channel_id"], r["name"], r["handle"], r["niche"], r["language"],
-              r["country"], uploads))
+              r["country"], uploads, r.get("status") or "active"))
+        conn.execute("DELETE FROM channel_niches WHERE channel_id=?", (r["channel_id"],))
+        for niche, is_main in ((r["niche"], 1), (r.get("niche_also"), 0)):
+            if niche:
+                conn.execute("INSERT OR IGNORE INTO channel_niches VALUES (?, ?, ?)",
+                             (r["channel_id"], niche, is_main))
     conn.commit()
     return len(rows)
 
@@ -238,7 +259,8 @@ def store_video(conn: sqlite3.Connection, item: dict, snap_time: str, settings: 
 def fetch_new_video_details(conn: sqlite3.Connection, yt: YouTube, settings: dict) -> None:
     """videos.list for every video without details yet (last_seen IS NULL)."""
     ids = [r[0] for r in conn.execute(
-        "SELECT video_id FROM videos WHERE last_seen IS NULL ORDER BY channel_id, video_id")]
+        "SELECT video_id FROM videos JOIN channels USING (channel_id) "
+        "WHERE last_seen IS NULL AND active=1 ORDER BY channel_id, video_id")]
     if not ids:
         log("Video details: none pending.")
         return

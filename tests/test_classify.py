@@ -1,9 +1,10 @@
-"""Phase 3 tests: classification with synthetic snapshot series (roadmap section 7).
+"""Classification tests with synthetic snapshot series (roadmap sections 7, 7.6, 7.7).
 
-The five cases from the roadmap: a clear trending case, a rare-uploader fallback,
-an evergreen with no recent uploads, a live stream skipped, and a Short compared
-only with Shorts. Plus floors, strong evergreen, reruns, warm-up and the
-channel-baseline fallback.
+Outlier = views / (normal x shape): normal is the median views of the 10 uploads
+before the video (same format, needs 5); shape is learned from every channel's young
+videos. Tags: trending (0-7 d), rising (8-90 d, still gaining), evergreen (91+ d,
+3x recent uploads' weekly gain, steady), strong evergreen. Plus movers windows,
+noise floors, live streams, stale data, reruns and the shape table.
 
 Run:  python -m unittest discover -s tests -v
 """
@@ -58,6 +59,22 @@ def per_day(n, base=0):
     return lambda age_h: base + n * age_h / 24
 
 
+def add_earlier(b, cid, n=10, views=1000, fmt="long", start_days=70, prefix=None):
+    """n settled uploads (70+ days old: outside the shape history) with `views` each."""
+    for i in range(n):
+        b.video(f"{prefix or cid}_e{i}", cid, 24 * (start_days + 3 * i), lambda a, v=views: v, fmt=fmt)
+
+
+def add_ordinary(b, n=12, fmt="long"):
+    """n channels, each with 10 earlier uploads of 1,000 views and a 60 h old upload that
+    reached half of that (100 views at 12 h, 300 at 36 h, 500 at 60 h): the age shape."""
+    for i in range(n):
+        cid = f"ord{fmt[0]}{i}"
+        b.channel(cid)
+        add_earlier(b, cid, fmt=fmt)
+        b.video(f"{cid}_new", cid, 60, lambda a: 500 * a / 60, fmt=fmt)
+
+
 def tags(conn):
     return {(v, t): (b, r) for v, t, b, r in conn.execute(
         "SELECT video_id, tag, basis, ratio FROM video_tags WHERE tag_date=?", (TODAY,))}
@@ -86,118 +103,254 @@ class ClassifyTests(unittest.TestCase):
         self.conn.commit()
         return classify.classify(self.conn, self.settings, now=NOW)
 
-    # -- the five roadmap cases --------------------------------------------
+    def earlier(self, cid, **kw):
+        add_earlier(self.b, cid, **kw)
 
-    def test_clear_trending_channel_norm(self):
-        b = self.b
-        b.channel("C1")
-        # 10 earlier long videos, each gaining 100 views/day (4.2 views/hour).
-        for i in range(10):
-            b.video(f"p{i}", "C1", published_ago_h=24 * (11 + i) + 6, views_fn=per_day(100))
-        # New video, 60 h old: 1,000 -> 6,000 in the last 24 h (208 views/hour).
-        b.video("hot", "C1", 60, lambda a: 300 if a < 24 else (1000 if a < 48 else 6000))
+    def ordinary(self, **kw):
+        add_ordinary(self.b, **kw)
+
+    # -- outlier: normal and shape ----------------------------------------------
+
+    def test_trending_vs_ten_before_with_shape(self):
+        self.ordinary()
+        self.b.channel("C1")
+        self.earlier("C1")
+        self.b.video("hot", "C1", 60, lambda a: 5000 * a / 60)        # 5,000 at 60 h: 10x the expected 500
         self.run_classify()
         basis, ratio = tags(self.conn)[("hot", "trending")]
-        self.assertEqual(basis, "channel_norm")
-        self.assertAlmostEqual(ratio, (5000 / 24) / (100 / 24), places=1)  # 50x
+        self.assertEqual(basis, "prev10")
+        self.assertAlmostEqual(ratio, 10.0, places=1)
+        normal, n_prev, shape, expected = self.conn.execute(
+            "SELECT normal, n_prev, shape, expected FROM video_scores WHERE video_id='hot'").fetchone()
+        self.assertEqual((normal, n_prev), (1000, 10))
+        self.assertAlmostEqual(shape, 0.5, places=2)
+        self.assertAlmostEqual(expected, 500, places=0)
+        self.assertAlmostEqual(score(self.conn, "ordl0_new")[0], 1.0, places=2)   # an ordinary one: 1x
+        self.assertNotIn(("ordl0_new", "trending"), tags(self.conn))
 
-    def test_rare_uploader_uses_subscriber_fallback(self):
+    def test_shape_table_stored(self):
+        self.ordinary()
+        self.run_classify()
+        rows = {b: (m, u, n) for b, m, u, n in self.conn.execute(
+            "SELECT age_band, median_ratio, used_ratio, videos_used FROM shape "
+            "WHERE computed_on=? AND format='long'", (TODAY,))}
+        self.assertEqual(len(rows), 30)                                # bands 0 (0-6 h) .. 29 (day 28)
+        self.assertAlmostEqual(rows[2][0], 0.1, places=2)              # 12 h: 100 / 1,000
+        self.assertAlmostEqual(rows[3][0], 0.3, places=2)              # 36 h
+        self.assertAlmostEqual(rows[4][0], 0.5, places=2)              # 60 h
+        self.assertEqual(rows[4][2], 12)
+        self.assertAlmostEqual(rows[0][1], 0.1, places=2)              # no data: nearest band's value
+        self.assertAlmostEqual(rows[29][1], 0.5, places=2)
+        used = [rows[b][1] for b in range(30)]
+        self.assertEqual(used, sorted(used))                           # never falls with age
+
+    def test_too_few_earlier_uploads_no_score(self):
+        self.ordinary()
+        self.b.channel("rare")
+        self.earlier("rare", n=4)
+        self.b.video("rare_new", "rare", 60, lambda a: 50_000 * a / 60)
+        self.run_classify()
+        self.assertEqual(tuple(score(self.conn, "rare_new")), (None, None))
+        self.assertNotIn(("rare_new", "trending"), tags(self.conn))
+
+    def test_normal_uses_only_uploads_before_it(self):
+        self.b.channel("C1")
+        self.earlier("C1", views=1000, start_days=200)                 # 10 older videos: 1,000 each
+        self.b.video("mid", "C1", 24 * 150, lambda a: 3000)             # the video scored
+        self.earlier("C1", n=5, views=100_000, start_days=100, prefix="later")   # newer hits: ignored
+        self.run_classify()
+        normal, o = self.conn.execute("SELECT normal, outlier FROM video_scores WHERE video_id='mid'").fetchone()
+        self.assertEqual(normal, 1000)
+        self.assertAlmostEqual(o, 3.0, places=2)                       # 150 days old: no age shape
+
+    def test_short_compared_only_with_shorts(self):
         b = self.b
-        b.channel("rare", niche="N2", subs=50_000)
-        b.video("rare_old", "rare", 24 * 10, per_day(50))           # only 1 earlier video
-        b.video("rare_new", "rare", 60, lambda a: 300 if a < 24 else (1000 if a < 48 else 6000))
-        for i in range(5):                                           # niche peers, modest
-            b.channel(f"peer{i}", niche="N2", subs=100_000)
-            b.video(f"peer_new{i}", f"peer{i}", 60,
-                    lambda a: 100 if a < 24 else (300 if a < 48 else 500))
+        b.channel("mixed")
+        self.earlier("mixed", views=100_000, fmt="short", prefix="ms")
+        self.earlier("mixed", views=1_000, prefix="ml")
+        b.video("long_hit", "mixed", 24 * 40, lambda a: 3000 * a / (24 * 40))
+        b.video("short_ok", "mixed", 24 * 40, lambda a: 150_000 * a / (24 * 40), fmt="short")
         self.run_classify()
         t = tags(self.conn)
-        self.assertEqual(t[("rare_new", "trending")][0], "subs_fallback")
-        self.assertNotIn(("peer_new0", "trending"), t)               # 200 views < floor
+        self.assertEqual(t[("long_hit", "rising")][0], "prev10")
+        self.assertAlmostEqual(t[("long_hit", "rising")][1], 3.0, places=1)
+        self.assertNotIn(("short_ok", "rising"), t)                    # 1.5x of the Shorts' normal
+        self.assertAlmostEqual(score(self.conn, "short_ok")[0], 1.5, places=1)
+
+    def test_rising_needs_still_gaining(self):
+        b = self.b
+        b.channel("C1")
+        self.earlier("C1", views=1000, start_days=100)
+        # Both 40 days old with 5,000 views (5x): one still gaining 20% a week, one flat.
+        b.video("going", "C1", 24 * 40, lambda a: 4000 + 1000 * max(0, a / 24 - 33) / 7)   # +1,000 this week
+        b.video("flat", "C1", 24 * 41, lambda a: min(5000, 5000 * a / (24 * 30)))          # done at day 30
+        self.run_classify()
+        t = tags(self.conn)
+        self.assertIn(("going", "rising"), t)
+        self.assertNotIn(("flat", "rising"), t)
+        self.assertGreaterEqual(score(self.conn, "flat")[0], 2.0)      # the score alone passes
+
+    def test_noise_floor(self):
+        self.ordinary()
+        self.b.channel("tiny")
+        self.earlier("tiny", views=20)
+        self.b.video("tiny_hit", "tiny", 60, lambda a: 80 * a / 60)    # 8x the expected 10 ... but 80 views
+        self.run_classify()
+        self.assertNotIn(("tiny_hit", "trending"), tags(self.conn))
+        self.assertAlmostEqual(score(self.conn, "tiny_hit")[0], 8.0, places=1)
+
+    def test_trending_needs_1000_views_and_a_gain(self):
+        self.ordinary()
+        self.b.channel("C1")
+        self.earlier("C1", views=400)
+        self.b.video("small", "C1", 60, lambda a: 999 * a / 60)          # 5x the expected 200, but 999 views
+        self.b.video("enough", "C1", 61, lambda a: 1100 * a / 60)
+        self.b.video("stuck", "C1", 62, lambda a: 5000)                  # gained 0 in the last 24 h
+        self.b.video("fresh", "C1", 63, lambda a: 5000, days_tracked=1)  # 24 h gain unknown: stays
+        self.run_classify()
+        self.assertEqual({v for v, t in tags(self.conn) if t == "trending"}, {"enough", "fresh"})
+        self.assertGreaterEqual(score(self.conn, "stuck")[0], 2.0)
+
+    def test_never_divides_by_almost_zero(self):
+        self.ordinary()
+        self.b.channel("dead")
+        self.earlier("dead", views=0)
+        self.b.video("dead_new", "dead", 60, lambda a: 300 * a / 60)
+        self.run_classify()
+        o, = self.conn.execute("SELECT outlier FROM video_scores WHERE video_id='dead_new'").fetchone()
+        self.assertAlmostEqual(o, 300 / self.settings["outlier"]["min_expected"], places=1)
+
+    def test_live_stream_skipped(self):
+        b = self.b
+        b.channel("C1")
+        self.earlier("C1")
+        b.video("stream", "C1", 30, per_day(50_000), live="live")
+        b.video("soon", "C1", 2, lambda a: 0, live="upcoming")
+        self.run_classify()
+        self.assertIsNone(score(self.conn, "stream"))
+        self.assertIsNone(score(self.conn, "soon"))
+
+    # -- evergreen ----------------------------------------------------------------
+
+    def quiet_channel(self):
+        """12 old videos gaining 100/day: no recent uploads, so the yardstick is 3x that (300/day)."""
+        self.b.channel("quiet")
+        for i in range(12):
+            self.b.video(f"old{i}", "quiet", 24 * (200 + 10 * i), per_day(100, base=50_000))
 
     def test_evergreen_with_no_recent_uploads(self):
-        b = self.b
-        b.channel("quiet")
-        for i in range(12):                                          # old catalogue: 100/day
-            b.video(f"old{i}", "quiet", 24 * (200 + 10 * i), per_day(100, base=50_000))
-        b.video("classic", "quiet", 24 * 300, per_day(1000, base=50_000))  # 1,000/day
+        self.quiet_channel()
+        self.b.video("classic", "quiet", 24 * 300, per_day(1000, base=50_000))   # 1,000/day
         self.run_classify()
         t = tags(self.conn)
         basis, ratio = t[("classic", "evergreen")]
         self.assertEqual(basis, "old_catalogue")
         self.assertAlmostEqual(ratio, 7000 / (3 * 700), places=2)
         self.assertNotIn(("old0", "evergreen"), t)
-        self.assertAlmostEqual(score(self.conn, "old0")[0], 700 / 2100, places=2)
+        x7, = self.conn.execute("SELECT x7 FROM video_scores WHERE video_id='old0'").fetchone()
+        self.assertAlmostEqual(x7, 700 / 2100, places=2)
 
-    def test_live_stream_skipped(self):
-        b = self.b
-        b.channel("C1")
-        for i in range(10):
-            b.video(f"p{i}", "C1", 24 * (11 + i) + 6, per_day(100))
-        b.video("stream", "C1", 30, per_day(50_000), live="live")
-        b.video("soon", "C1", 2, lambda a: 0, live="upcoming")
+    def test_evergreen_needs_3x(self):
+        self.quiet_channel()
+        self.b.video("ok", "quiet", 24 * 300, per_day(800, base=50_000))   # 5,600 / 2,100 = 2.7x
         self.run_classify()
-        self.assertIsNone(score(self.conn, "stream"))
-        self.assertIsNone(score(self.conn, "soon"))
-        self.assertNotIn(("stream", "trending"), tags(self.conn))
-
-    def test_short_compared_only_with_shorts(self):
-        b = self.b
-        b.channel("mixed")
-        for i in range(6):   # Shorts gain 100,000 a week; long videos 1,000 a week
-            b.video(f"s{i}", "mixed", 24 * (10 + 5 * i), lambda a: a * 100_000 / 168, fmt="short")
-            b.video(f"l{i}", "mixed", 24 * (15 + 5 * i), lambda a: a * 1_000 / 168)
-        b.video("long_hit", "mixed", 24 * 20, lambda a: a * 3_000 / 168)
-        b.video("short_ok", "mixed", 24 * 12, lambda a: a * 150_000 / 168, fmt="short")
-        self.run_classify()
-        t = tags(self.conn)
-        self.assertEqual(t[("long_hit", "rising")][0], "channel_norm")
-        self.assertAlmostEqual(t[("long_hit", "rising")][1], 3.0, places=1)
-        self.assertNotIn(("short_ok", "rising"), t)                  # 1.5x of Shorts' norm
-        self.assertAlmostEqual(score(self.conn, "short_ok")[0], 1.5, places=1)
-
-    # -- more rules -----------------------------------------------------------
-
-    def test_floor_blocks_small_gains(self):
-        b = self.b
-        b.channel("tiny")
-        for i in range(6):
-            b.video(f"t{i}", "tiny", 24 * (15 + 5 * i), lambda a: a * 50 / 168)
-        b.video("tiny_hit", "tiny", 24 * 20, lambda a: a * 400 / 168)   # 8x, but 400 < 1,000
-        self.run_classify()
-        self.assertNotIn(("tiny_hit", "rising"), tags(self.conn))
-        self.assertAlmostEqual(score(self.conn, "tiny_hit")[0], 8.0, places=1)
+        self.assertNotIn(("ok", "evergreen"), tags(self.conn))
 
     def test_strong_evergreen(self):
-        b = self.b
-        b.channel("quiet")
-        for i in range(12):
-            b.video(f"old{i}", "quiet", 24 * (200 + 10 * i), per_day(100, base=50_000))
-        b.video("classic", "quiet", 24 * 300, per_day(1000, base=50_000))
-        for d in ("2026-12-13", "2026-12-06"):                       # weeks -1 and -2
-            self.conn.execute("INSERT INTO video_tags (video_id, tag_date, tag) "
-                              "VALUES ('classic', ?, 'evergreen')", (d,))
+        self.quiet_channel()
+        self.b.video("classic", "quiet", 24 * 300, per_day(1000, base=50_000), days_tracked=29)
         self.run_classify()
         self.assertIn(("classic", "strong_evergreen"), tags(self.conn))
+        self.assertEqual(tuple(self.conn.execute(
+            "SELECT d7, k7, d28, k28 FROM video_scores WHERE video_id='classic'").fetchone()),
+            (7, 7, 27, 27))   # 28 gains of its own; the yardstick's oldest day is unknown (peers: 27)
 
-    def test_two_of_four_weeks_is_not_strong(self):
-        b = self.b
-        b.channel("quiet")
-        for i in range(12):
-            b.video(f"old{i}", "quiet", 24 * (200 + 10 * i), per_day(100, base=50_000))
-        b.video("classic", "quiet", 24 * 300, per_day(1000, base=50_000))
-        self.conn.execute("INSERT INTO video_tags (video_id, tag_date, tag) "
-                          "VALUES ('classic', '2026-12-13', 'evergreen')")
+    def test_good_only_lately_is_not_strong(self):
+        # 100/day until 10 days ago, then 1,000/day: evergreen this week, beat only 10 of 27 days.
+        self.quiet_channel()
+        self.b.video("late", "quiet", 24 * 300,
+                     lambda a: 50_000 + 100 * a / 24 if a < 24 * 290 else 50_000 + 100 * 290 + 1000 * (a / 24 - 290))
         self.run_classify()
         t = tags(self.conn)
-        self.assertIn(("classic", "evergreen"), t)
-        self.assertNotIn(("classic", "strong_evergreen"), t)
+        self.assertIn(("late", "evergreen"), t)
+        self.assertNotIn(("late", "strong_evergreen"), t)
+        self.assertEqual(tuple(self.conn.execute(
+            "SELECT d7, d28 FROM video_scores WHERE video_id='late'").fetchone()), (7, 10))
+
+    def test_too_few_known_days_is_not_strong(self):
+        self.quiet_channel()
+        self.b.video("young_data", "quiet", 24 * 300, per_day(1000, base=50_000), days_tracked=15)
+        self.run_classify()
+        t = tags(self.conn)
+        self.assertIn(("young_data", "evergreen"), t)
+        self.assertNotIn(("young_data", "strong_evergreen"), t)
+
+    def test_one_spike_day_is_not_evergreen(self):
+        # Same weekly total as a steady winner, but all of it on one day: beat 1 of 7 days.
+        self.quiet_channel()
+        def spike(a):
+            v = 50_000 + 100 * a / 24
+            return v + 6_000 if a >= 24 * 300 - 12 else v          # +6,000 on the latest day
+        self.b.video("spike", "quiet", 24 * 300, spike)
+        self.run_classify()
+        self.assertNotIn(("spike", "evergreen"), tags(self.conn))
+        x7, d7 = self.conn.execute("SELECT x7, d7 FROM video_scores WHERE video_id='spike'").fetchone()
+        self.assertGreaterEqual(x7, 3.0)                              # the weekly ratio alone passes
+        self.assertEqual(d7, 1)
+
+    def test_missed_run_is_unknown_not_failed(self):
+        self.quiet_channel()
+        self.b.video("classic", "quiet", 24 * 300, per_day(1000, base=50_000))
+        self.conn.execute("DELETE FROM video_snapshots WHERE snap_time LIKE '2026-12-17%'")
+        self.run_classify()
+        d7, k7 = self.conn.execute("SELECT d7, k7 FROM video_scores WHERE video_id='classic'").fetchone()
+        self.assertEqual((d7, k7), (5, 5))                           # 2 days unknown, 5 beaten
+        self.assertIn(("classic", "evergreen"), tags(self.conn))
+
+    def test_yardstick_never_below_10_a_day(self):
+        # New uploads gain nothing; an old video gaining 100 a day reads 700 / 70 = 10x, not 700 / 0.
+        b = self.b
+        b.channel("Q")
+        for i in range(6):
+            b.video(f"q{i}", "Q", 24 * (10 + 5 * i), lambda a: 300)
+        b.video("gem", "Q", 24 * 300, per_day(100, base=5000))
+        self.run_classify()
+        x7, d7 = self.conn.execute("SELECT x7, d7 FROM video_scores WHERE video_id='gem'").fetchone()
+        self.assertAlmostEqual(x7, 10.0, places=1)
+        self.assertEqual(d7, 7)                                       # 100 a day beats the 10-a-day floor
+        self.assertIn(("gem", "evergreen"), tags(self.conn))
+
+    # -- movers -------------------------------------------------------------------
+
+    def test_movers_windows(self):
+        b = self.b
+        b.channel("C1")
+        for i in range(6):                                            # recent uploads: 1,000/day
+            b.video(f"r{i}", "C1", 24 * (10 + 5 * i), per_day(1000))
+        b.video("oldie", "C1", 24 * 400, per_day(4000, base=90_000))  # old video: 4,000/day
+        b.video("fresh", "C1", 10, lambda a: 500 * a)                 # 10 h old: 5,000 since upload
+        self.run_classify()
+        row = lambda v: self.conn.execute(
+            "SELECT m1, share, xr, g2, g3, g7, g14, g28, x7, x2 FROM video_scores WHERE video_id=?", (v,)).fetchone()
+        m1, share, xr, g2, g3, g7, g14, g28, x7, x2 = row("oldie")
+        self.assertEqual((m1, g2, g3, g7, g14, g28), (4000, 8000, 12000, 28000, 56000, 112000))
+        self.assertAlmostEqual(share, 4000 / 15000, places=3)        # 6,000 + 4,000 + 5,000
+        self.assertAlmostEqual(xr, 4.0, places=2)                    # 4,000 vs new uploads' median 1,000
+        self.assertAlmostEqual(x7, 4.0, places=2)
+        self.assertAlmostEqual(x2, 4.0, places=2)
+        self.assertIsNone(row("fresh")[0])                            # under 24 h old: Trending only
+        self.assertAlmostEqual(row("r0")[2], 1.0, places=2)           # a new upload vs the other new ones
+        self.assertIsNone(row("r0")[6])                               # 10 days old: no 14-day gain yet
+
+    # -- runs ---------------------------------------------------------------------
 
     def test_rerun_same_day_replaces(self):
-        self.test_clear_trending_channel_norm()
+        self.test_trending_vs_ten_before_with_shape()
         first = self.conn.execute("SELECT COUNT(*) FROM video_scores").fetchone()[0]
+        n_shape = self.conn.execute("SELECT COUNT(*) FROM shape").fetchone()[0]
         self.run_classify()
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM video_scores").fetchone()[0], first)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM shape").fetchone()[0], n_shape)
         self.assertEqual(len(tags(self.conn)), 1)
 
     def test_warm_up_needs_history(self):
@@ -206,9 +359,11 @@ class ClassifyTests(unittest.TestCase):
         b.video("new3d", "C1", 72 + 6, per_day(5000), days_tracked=1)   # no 24 h-ago snapshot
         b.video("old", "C1", 24 * 400, per_day(5000), days_tracked=3)   # no 7-day-ago snapshot
         self.run_classify()
-        # A row exists (for the site) but with no outlier score yet.
-        self.assertEqual(tuple(score(self.conn, "new3d")), (None, None))
-        self.assertEqual(tuple(score(self.conn, "old")), (None, None))
+        # A row exists (for the site) but with no gains and no score yet.
+        self.assertEqual(tuple(self.conn.execute(
+            "SELECT outlier, g1 FROM video_scores WHERE video_id='new3d'").fetchone()), (None, None))
+        self.assertEqual(tuple(self.conn.execute(
+            "SELECT g7, x7 FROM video_scores WHERE video_id='old'").fetchone()), (None, None))
         self.assertEqual(len(tags(self.conn)), 0)
 
     def test_stale_snapshot_not_classified(self):
@@ -223,81 +378,16 @@ class ClassifyTests(unittest.TestCase):
         self.assertIsNone(score(self.conn, "gone_quiet"))
 
 
-    # -- channel baseline fallback (section 7.4) ---------------------------
-
-    def baseline_channel(self, cid, niche="N3", subs=1_000_000, usual=10_000):
-        """A channel whose 6 settled videos (60+ days old, no early history) got `usual` views."""
-        self.b.channel(cid, niche=niche, subs=subs)
-        for i in range(6):
-            self.b.video(f"{cid}_old{i}", cid, 24 * (60 + i), lambda a, u=usual: u)
-
-    def test_baseline_used_without_same_age_history(self):
-        # 20 ordinary channels: new video 4 h old at 100 views/h = 1% of usual views per hour.
-        for i in range(20):
-            self.baseline_channel(f"ok{i}")
-            self.b.video(f"ok{i}_new", f"ok{i}", 4, lambda a: 100 * a)
-        self.baseline_channel("star")
-        self.b.video("star_new", "star", 4, lambda a: 1000 * a)        # 10x the usual pace
-        self.run_classify()
-        basis, ratio = tags(self.conn)[("star_new", "trending")]
-        self.assertEqual(basis, "channel_baseline")
-        self.assertAlmostEqual(ratio, 10.0, places=1)
-        o, b = score(self.conn, "ok0_new")
-        self.assertEqual(b, "channel_baseline")
-        self.assertAlmostEqual(o, 1.0, places=2)
-
-    def test_baseline_ignores_subscriber_count(self):
-        # Same pace relative to usual views: equal scores, whatever the subscribers.
-        for i in range(20):
-            self.baseline_channel(f"ok{i}")
-            self.b.video(f"ok{i}_new", f"ok{i}", 4, lambda a: 100 * a)
-        self.baseline_channel("big", subs=8_000_000, usual=50_000)
-        self.b.video("big_new", "big", 4, lambda a: 2500 * a)          # 5% of usual per hour
-        self.baseline_channel("small", subs=20_000, usual=2_000)
-        self.b.video("small_new", "small", 4, lambda a: 100 * a)       # 5% of usual per hour
-        self.run_classify()
-        self.assertAlmostEqual(score(self.conn, "big_new")[0], 5.0, places=1)
-        self.assertAlmostEqual(score(self.conn, "small_new")[0], 5.0, places=1)
-
-    def test_baseline_compares_same_age_only(self):
-        # 20 videos at 4 h (1%/h) and 20 at 20 h (5%/h): a 4 h video is judged on the first group.
-        for i in range(20):
-            self.baseline_channel(f"a{i}")
-            self.b.video(f"a{i}_new", f"a{i}", 4, lambda a: 100 * a)
-            self.baseline_channel(f"b{i}")
-            self.b.video(f"b{i}_new", f"b{i}", 20, lambda a: 500 * a)
-        self.baseline_channel("star")
-        self.b.video("star_new", "star", 4, lambda a: 300 * a)         # 3%/h at 4 h
-        self.run_classify()
-        self.assertAlmostEqual(score(self.conn, "star_new")[0], 3.0, places=1)
-        self.assertAlmostEqual(score(self.conn, "b0_new")[0], 1.0, places=2)
-
-    def test_small_pool_falls_back_to_subscribers(self):
-        # Fewer than 5 same-age videos with a baseline: the subscriber rule is the last resort.
-        for i in range(3):
-            self.baseline_channel(f"ok{i}")
-            self.b.video(f"ok{i}_new", f"ok{i}", 4, lambda a: 100 * a)
-        for i in range(5):
-            self.b.channel(f"nob{i}", niche="N3", subs=100_000)
-            self.b.video(f"nob{i}_new", f"nob{i}", 4, lambda a: 100 * a)
-        self.run_classify()
-        self.assertEqual(score(self.conn, "ok0_new")[1], "subs_fallback")
-
-
 class HelperTests(unittest.TestCase):
     def test_age_bands(self):
-        self.assertEqual([classify.age_band(h, 0) for h in (1, 6, 11, 12, 23)], [0, 1, 1, 2, 2])
-        self.assertEqual(classify.age_band(30, 1), 3)
-        self.assertEqual(classify.age_band(100, 2), 4)
-        self.assertEqual([classify.rising_band(d) for d in (8, 14, 15, 30, 31, 90)], [0, 0, 1, 1, 2, 2])
+        self.assertEqual([classify.age_band(h) for h in (1, 6, 11, 12, 23, 24, 47, 48, 24 * 27 + 1)],
+                         [0, 1, 1, 2, 2, 3, 3, 4, 29])
 
-    def test_buckets(self):
-        bk = [[0, 1], [1, 3], [3, 7]]
-        self.assertEqual(classify.trending_bucket(0.5, bk), 0)
-        self.assertEqual(classify.trending_bucket(1.0, bk), 1)
-        self.assertEqual(classify.trending_bucket(2.9, bk), 1)
-        self.assertEqual(classify.trending_bucket(7.9, bk), 2)
-        self.assertIsNone(classify.trending_bucket(8.0, bk))
+    def test_monotone(self):
+        for x, want in zip(classify.monotone([(0.1, 1), (0.5, 1), (0.3, 1), (0.9, 1)]), [0.1, 0.4, 0.4, 0.9]):
+            self.assertAlmostEqual(x, want)
+        for x in classify.monotone([(0.6, 3), (0.2, 1)]):                          # weighted
+            self.assertAlmostEqual(x, 0.5)
 
     def test_gain_is_scaled_to_24h(self):
         t0 = NOW

@@ -4,10 +4,13 @@ Files (each list is {"cols": [...], "rows": [[...], ...]} to keep them small):
     meta.json              run time, quota, counts, thresholds for near-misses
     channels.json          all channels with stats, tag counts and Channelytics summary
     channels/<id>.json     Channelytics: one file per channel (scripts/channelytics.py)
-    trending.json          videos tagged trending today
-    rising.json            videos tagged rising today
-    evergreen.json         videos tagged evergreen today (+ weeks tagged of 4)
-    strong_evergreen.json  videos tagged strong evergreen (+ the 4 weekly scores)
+    trending.json          videos tagged trending today (0-7 days, outlier 2x+)
+    rising.json            videos tagged rising today (8-90 days, outlier 2x+, still gaining)
+    evergreen.json         videos tagged evergreen today (+ days beating recent uploads)
+    strong_evergreen.json  videos tagged strong evergreen (+ days, and the 4 weekly scores)
+    movers.json            movers: videos of any age gaining 100+ views a day over any window
+                           (24 h ... 28 days), each window's gain and x the channel's recent
+                           uploads' gain over the same window
     all_videos.json        every tracked video, compact
     promoted.json          paid-promotion videos with their most likely promotion link
     videos/<id>.json       detail for tagged and promoted videos: 28-day snapshot series
@@ -16,9 +19,10 @@ Files (each list is {"cols": [...], "rows": [[...], ...]} to keep them small):
     links/<type>-<n>.json  the links behind those rows (one per channel and URL), loaded on click
 
 Videos refer to their channel by its row number in channels.json ("c").
-Codes used in the JSON: format L/S (long/short); basis c/b/s/o (channel_norm,
-channel_baseline, subs_fallback, old_catalogue); tag T/R/E/S (trending, rising, evergreen,
-strong evergreen). Thumbnails are not stored: the API's URL is
+Codes used in the JSON: format L/S (long/short); tag T/R/E/S (trending, rising, evergreen,
+strong evergreen); "o" outlier = views / expected, "n" normal = median views of the 10
+uploads before it, "sh" age shape; "mb" yardstick of the x columns r/w/o (recent uploads,
+8-180 days, old catalogue). Thumbnails are not stored: the API's URL is
 https://i.ytimg.com/vi/<id>/mqdefault.jpg and the site builds it from the ID.
 
 Usage:
@@ -28,6 +32,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import shutil
 import sqlite3
@@ -42,7 +47,8 @@ import links as links_mod
 from fetch import ROOT, load_settings, log
 
 FORMAT = {"long": "L", "short": "S"}
-BASIS = {"channel_norm": "c", "channel_baseline": "b", "subs_fallback": "s", "old_catalogue": "o"}
+MBASIS = {"recent": "r", "wide": "w", "old_catalogue": "o"}
+WINDOWS = (1, 2, 3, 7, 14, 28)
 TAG = {"trending": "T", "rising": "R", "evergreen": "E", "strong_evergreen": "S"}
 TAG_RANK = {"S": 4, "E": 3, "R": 2, "T": 1}
 
@@ -55,6 +61,48 @@ def epoch(ts: str | None) -> int | None:
 
 def r2(x: float | None) -> float | None:
     return None if x is None else round(x, 2)
+
+
+def rnd(x: float | None) -> int | None:
+    return None if x is None else int(round(x))
+
+
+def load_niches() -> list[dict]:
+    """config/niches.csv: the niches and their names, in the order the site shows them."""
+    path = ROOT / "config" / "niches.csv"
+    if not path.exists():
+        return []
+    with path.open(encoding="utf-8", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def link_masks(items: dict, ch_rows: list[dict], niches: list[dict]) -> dict:
+    """Links page tab counts for any choice of niches, without loading the lists.
+
+    `items`: type -> one set of channel rows per site. Each site becomes a bit mask of the
+    niches (bit i) of its active channels and (bit i + number of niches) of its inactive
+    ones; {mask: number of sites}. A site counts for a choice when its mask shares a bit
+    with it. `main` uses each channel's main niche, `any` its second one too.
+    """
+    pos = {n["key"]: i for i, n in enumerate(niches)}
+
+    def mask(cs, also: bool) -> int:
+        m = 0
+        for c in cs:
+            r = ch_rows[c]
+            for key in [r["niche"]] + (r["also"] if also else []):
+                if key in pos:
+                    m |= 1 << (pos[key] + (len(niches) if r["status"] == "inactive" else 0))
+        return m
+
+    out = {}
+    for t, sites in items.items():
+        out[t] = {"main": {}, "any": {}}
+        for cs in sites:
+            for name, also in (("main", False), ("any", True)):
+                m = mask(cs, also)
+                out[t][name][m] = out[t][name].get(m, 0) + 1
+    return out
 
 
 def write(out: Path, name: str, payload) -> int:
@@ -75,6 +123,15 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
         """SELECT channel_id, name, handle, niche, language, country, thumbnail_url
            FROM channels WHERE active=1 ORDER BY name COLLATE NOCASE""").fetchall()
     ch_index = {r[0]: i for i, r in enumerate(channel_rows)}
+    # Niches (section 20): one main and sometimes a second per channel. The site gets its
+    # niche selector only when the channels use the keys of config/niches.csv.
+    statuses = dict(conn.execute("SELECT channel_id, status FROM channels"))
+    also: dict[str, list[str]] = {}
+    for cid, niche in conn.execute("SELECT channel_id, niche FROM channel_niches WHERE is_main=0"):
+        also.setdefault(cid, []).append(niche)
+    niches = load_niches()
+    if not {r[3] for r in channel_rows} & {n["key"] for n in niches}:
+        niches = []
 
     # -- latest views per video ---------------------------------------------
     latest_views: dict[str, int] = {}
@@ -86,11 +143,20 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
 
     # -- today's scores and tags ----------------------------------------------
     scores: dict[str, tuple] = {}
+    daily: dict[str, tuple] = {}     # m1, share, xr, d7, k7, d28, k28 (section 7.6)
+    sx: dict[str, dict] = {}      # normal, shape, expected, gains and x per window
     if score_date:
-        for vid, o, basis, g1, g7, vph in conn.execute(
-                "SELECT video_id, outlier, basis, g1, g7, vph FROM video_scores WHERE score_date=?",
-                (score_date,)):
-            scores[vid] = (o, basis, g1, g7, vph)
+        for row in conn.execute(
+                """SELECT video_id, outlier, basis, g1, g7, vph, m1, share, xr, d7, k7, d28, k28,
+                          normal, n_prev, shape, expected, g2, g3, g14, g28, x7, x14, x2, x3, x28, mbasis
+                   FROM video_scores WHERE score_date=?""", (score_date,)):
+            vid, o, basis, g1, g7, vph = row[:6]
+            scores[vid] = (o, row[13], g1, g7, vph)          # normal in place of the old basis
+            daily[vid] = tuple(row[6:13])
+            (normal, n_prev, shape, expected, g2, g3, g14, g28, x7, x14, x2, x3, x28, mbasis) = row[13:]
+            sx[vid] = {"normal": normal, "n_prev": n_prev, "shape": shape, "expected": expected,
+                          "g": {1: g1, 2: g2, 3: g3, 7: g7, 14: g14, 28: g28},
+                          "x": {1: row[8], 2: x2, 3: x3, 7: x7, 14: x14, 28: x28}, "mbasis": mbasis}
     tags: dict[str, dict[str, tuple]] = {}
     if score_date:
         for vid, tag, ratio, gain, basis in conn.execute(
@@ -110,24 +176,25 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
         return max(codes, key=TAG_RANK.get) if codes else None
 
     # -- all videos (compact) -------------------------------------------------
-    cols_all = ["id", "c", "t", "p", "f", "v", "g1", "g7", "o", "b", "tag"]
+    cols_all = ["id", "c", "t", "p", "f", "v", "g1", "g7", "o", "n", "tag"]
     rows_all = []
     for vid, cid, title, pub, fmt, live, _ in videos:
-        o, basis, g1, g7, _vph = scores.get(vid, (None, None, None, None, None))
+        o, normal, g1, g7, _vph = scores.get(vid, (None, None, None, None, None))
         rows_all.append([vid, ch_index[cid], title, epoch(pub), FORMAT.get(fmt, "L"),
-                         latest_views.get(vid), g1, g7, r2(o), BASIS.get(basis), top_tag(vid)])
+                         latest_views.get(vid), g1, g7, r2(o), rnd(normal), top_tag(vid)])
     sizes["all_videos.json"] = write(out, "all_videos.json", {"cols": cols_all, "rows": rows_all})
 
     # -- tag lists ----------------------------------------------------------------
     by_id = {r[0]: r for r in videos}
-    list_cols = ["id", "c", "t", "p", "f", "v", "g1", "g7", "vph", "o", "b", "gain"]
+    list_cols = ["id", "c", "t", "p", "f", "v", "g1", "g7", "vph", "o", "n", "sh", "x7", "tag"]
 
-    def list_row(vid: str, tag: str) -> list:
+    def list_row(vid: str, tag: str | None = None) -> list:
         _, cid, title, pub, fmt, _, _ = by_id[vid]
-        o, basis, g1, g7, vph = scores.get(vid, (None, None, None, None, None))
-        ratio, gain, tbasis = tags[vid][tag]
+        o, normal, g1, g7, vph = scores.get(vid, (None, None, None, None, None))
+        e = sx.get(vid, {})
         return [vid, ch_index[cid], title, epoch(pub), FORMAT.get(fmt, "L"), latest_views.get(vid),
-                g1, g7, r2(vph), r2(ratio), BASIS.get(tbasis), gain]
+                g1, g7, r2(vph), r2(o), rnd(normal), r2(e.get("shape")), r2(e.get("x", {}).get(7)),
+                top_tag(vid)]
 
     def tagged(tag: str) -> list[str]:
         return [vid for vid, t in tags.items() if tag in t and vid in by_id]
@@ -149,7 +216,7 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
             if k == 0:
                 lo = hi = score_date
             for vid, o in conn.execute(
-                    f"""SELECT video_id, outlier FROM video_scores
+                    f"""SELECT video_id, x7 FROM video_scores
                         WHERE score_date BETWEEN ? AND ? AND video_id IN
                         (SELECT video_id FROM video_tags WHERE tag_date=? AND tag='evergreen')
                         ORDER BY ABS(julianday(score_date) - julianday(?)) DESC""",
@@ -162,15 +229,43 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
                     (lo, hi, score_date)):
                 weeks_tagged[vid] += 1
 
-    ev_cols = list_cols + ["weeks", "w"]
+    # Days beating the channel's recent uploads: [beat, known] for the last 7 and 28 days.
+    def days(vid: str) -> list:
+        d = daily.get(vid) or (None,) * 7
+        return [[d[3], d[4]], [d[5], d[6]]]
+
+    ev_cols = list_cols + ["mb", "weeks", "w", "d7", "d28"]
+    mb = lambda vid: MBASIS.get(sx.get(vid, {}).get("mbasis"))
     sizes["evergreen.json"] = write(out, "evergreen.json", {
         "cols": ev_cols,
-        "rows": [list_row(vid, "evergreen") + [weeks_tagged[vid], weekly[vid]] for vid in ever_ids]})
+        "rows": [list_row(vid, "evergreen") + [mb(vid), weeks_tagged[vid], weekly[vid], *days(vid)]
+                 for vid in ever_ids]})
     sizes["strong_evergreen.json"] = write(out, "strong_evergreen.json", {
         "cols": ev_cols,
-        "rows": [list_row(vid, "strong_evergreen") + [weeks_tagged.get(vid, 0),
-                                                       weekly.get(vid, [None] * window)]
+        "rows": [list_row(vid, "strong_evergreen") + [mb(vid), weeks_tagged.get(vid, 0),
+                                                       weekly.get(vid, [None] * window), *days(vid)]
                  for vid in tagged("strong_evergreen")]})
+
+    # Movers (section 7.6): any age; listed when it gained `min_gain_per_day` views a day
+    # over any window. Gains per window and x the channel's recent uploads' gain.
+    mv = settings["movers"]
+    mv_cols = (["id", "c", "t", "p", "f", "v", "o", "n", "tag"] + [f"g{d}" for d in WINDOWS]
+               + [f"x{d}" for d in WINDOWS] + ["sh", "d7"])
+    mv_rows = []
+    for vid, e in sx.items():
+        if vid not in by_id:
+            continue
+        if not any(g is not None and g >= mv["min_gain_per_day"] * d for d, g in e["g"].items()):
+            continue
+        _, cid, title, pub, fmt, _, _ = by_id[vid]
+        o, normal = scores[vid][:2]
+        d = daily[vid]
+        mv_rows.append([vid, ch_index[cid], title, epoch(pub), FORMAT.get(fmt, "L"),
+                        latest_views.get(vid), r2(o), rnd(normal), top_tag(vid),
+                        *(e["g"][w] for w in WINDOWS), *(r2(e["x"][w]) for w in WINDOWS),
+                        None if d[1] is None else round(d[1], 3),
+                        None if d[3] is None else [d[3], d[4]]])
+    sizes["movers.json"] = write(out, "movers.json", {"cols": mv_cols, "rows": mv_rows})
 
     # -- channels ----------------------------------------------------------------
     now = datetime.now(timezone.utc)
@@ -183,7 +278,7 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
                 tag_counts.setdefault(cid, {}).setdefault(TAG[tag], 0)
                 tag_counts[cid][TAG[tag]] += 1
     ch_cols = ["id", "name", "handle", "niche", "lang", "country", "thumb", "subs", "subs_7d",
-               "videos", "uploads_30d", "last_upload", "T", "R", "E", "S", "P"]
+               "videos", "uploads_30d", "last_upload", "T", "R", "E", "S", "P", "also", "status"]
     ch_rows = []
     for (cid, name, handle, niche, lang, country, thumb) in channel_rows:
         snaps = conn.execute("""SELECT snap_date, subscribers, video_count FROM channel_snapshots
@@ -202,7 +297,8 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
         tc = tag_counts.get(cid, {})
         ch_rows.append([cid, name, handle, niche, lang, country, thumb, subs, subs_7d, vcount,
                         uploads_30 or 0, epoch(last_up), tc.get("T", 0), tc.get("R", 0),
-                        tc.get("E", 0), tc.get("S", 0), promoted or 0])
+                        tc.get("E", 0), tc.get("S", 0), promoted or 0, also.get(cid, []),
+                        statuses.get(cid) or "active"])
     # channels.json is written after the link analysis: it carries Channelytics columns.
 
     # -- promoted (Phase 4b) and description links (Phase 4c) ---------------------
@@ -227,7 +323,8 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
                    latest_views.get(vid), epoch(pub), paid, title)
 
     analysis = links_mod.analyse(desc_rows(), set(detail_ids))
-    video_owner = dict(conn.execute("SELECT video_id, channel_id FROM videos"))
+    video_owner = dict(conn.execute(
+        "SELECT video_id, channel_id FROM videos JOIN channels USING (channel_id) WHERE active=1"))
     titles = {vid: r[2] for vid, r in by_id.items()}
     link_out = links_mod.write_site(analysis, out, ch_index, video_owner, titles, write,
                                   now=now.timestamp(), channels=ch_meta)
@@ -235,7 +332,8 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
 
     # -- Channelytics: channels/<id>.json, and its summary columns in channels.json --
     cx = channelytics.build(conn, out, write, tz=tz, channel_rows=channel_rows, videos=videos,
-                            latest_views=latest_views, analysis=analysis, top_tag=top_tag)
+                            latest_views=latest_views, analysis=analysis, top_tag=top_tag,
+                            outlier=lambda vid: r2(scores.get(vid, (None,))[0]))
     sizes[f"channels/*.json ({len(ch_rows)} files)"] = cx["size"]
     extra = ["joined", "v1", "v7", "v28", "sp90", "sp_last", "email"]
     for row in ch_rows:
@@ -258,16 +356,16 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
         url = next(gk[3] for pos, gk in analysis["per_video"][vid] if analysis["occ"][gk] is g)
         return url, g["host"], g["type"], int(g["short"])
 
-    pr_cols = ["id", "c", "t", "p", "f", "v", "g1", "g7", "vph", "o", "b", "tag", "link", "dom",
+    pr_cols = ["id", "c", "t", "p", "f", "v", "g1", "g7", "vph", "o", "n", "tag", "link", "dom",
                "lt", "short"]
     pr_rows = []
     promo = {}
     for vid in promoted_ids:
         _, cid, title, pub, fmt, _, _ = by_id[vid]
-        o, basis, g1, g7, vph = scores.get(vid, (None, None, None, None, None))
+        o, normal, g1, g7, vph = scores.get(vid, (None, None, None, None, None))
         promo[vid] = promo_link(vid)
         pr_rows.append([vid, ch_index[cid], title, epoch(pub), FORMAT.get(fmt, "L"),
-                        latest_views.get(vid), g1, g7, r2(vph), r2(o), BASIS.get(basis),
+                        latest_views.get(vid), g1, g7, r2(vph), r2(o), rnd(normal),
                         top_tag(vid), *promo[vid]])
     sizes["promoted.json"] = write(out, "promoted.json", {"cols": pr_cols, "rows": pr_rows})
 
@@ -288,12 +386,15 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
     detail_bytes = 0
     for vid in detail_ids:
         _, cid, title, pub, fmt, live, paid = by_id[vid]
-        o, basis, g1, g7, vph = scores.get(vid, (None, None, None, None, None))
+        o, normal, g1, g7, vph = scores.get(vid, (None, None, None, None, None))
+        e = sx.get(vid, {})
         link, dom, lt, short = promo.get(vid) or (*first.get(vid, (None, None)), None, 0)
         detail_bytes += write(vdir, f"{vid}.json", {
             "id": vid, "c": ch_index[cid], "t": title, "p": epoch(pub), "f": FORMAT.get(fmt, "L"),
             "live": live, "paid": bool(paid), "link": link, "dom": dom, "lt": lt, "tag": top_tag(vid),
-            "o": r2(o), "b": BASIS.get(basis), "g1": g1, "g7": g7, "vph": r2(vph),
+            "o": r2(o), "n": rnd(normal), "np": e.get("n_prev"), "sh": r2(e.get("shape")),
+            "ex": rnd(e.get("expected")), "g1": g1, "g7": g7, "vph": r2(vph),
+            "x7": r2(e.get("x", {}).get(7)), "mb": MBASIS.get(e.get("mbasis")),
             "s": series[vid],           # [time, views, likes, comments], last 28 days
             "links": video_links(vid)})  # [pos, type, url, label, short, sub, line]
     sizes[f"videos/*.json ({len(detail_ids)} files)"] = detail_bytes
@@ -311,6 +412,21 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
     counts = {name: sum(1 for t in tags.values() if tag in t)
               for tag, name in (("trending", "trending"), ("rising", "rising"),
                                 ("evergreen", "evergreen"), ("strong_evergreen", "strong_evergreen"))}
+    # The menu counts per channel and format, so the site can add up any choice of niches.
+    per_channel: dict[str, dict[str, dict[int, int]]] = {}
+
+    def add_count(name: str, c: int, f: str) -> None:
+        by = per_channel.setdefault(name, {"L": {}, "S": {}})[f]
+        by[c] = by.get(c, 0) + 1
+
+    for vid, t in tags.items():
+        if vid in by_id:
+            for tag in t:
+                add_count(tag, ch_index[by_id[vid][1]], FORMAT.get(by_id[vid][4], "L"))
+    for name, list_rows in (("promoted", pr_rows), ("movers", mv_rows)):
+        for r in list_rows:
+            add_count(name, r[1], r[4])
+
     meta = {
         "data_as_of": as_of.replace(microsecond=0).isoformat(),
         "score_date": score_date,
@@ -322,8 +438,21 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
             "SELECT COUNT(DISTINCT substr(snap_time, 1, 10)) FROM video_snapshots").fetchone()[0],
         "quota_used": run[1] if run else None,
         "quota_stopped": bool(run[2]) if run else False,
-        "counts": {**counts, "promoted": len(pr_rows)},
+        "counts": {**counts, "promoted": len(pr_rows), "movers": len(mv_rows)},
+        # The same counts split Long (L) / Shorts (S): the menu shows the chosen format's.
+        "counts_f": {
+            **{name: {f: sum(1 for vid, t in tags.items() if tag in t and vid in by_id
+                             and FORMAT.get(by_id[vid][4], "L") == f) for f in "LS"}
+               for tag, name in (("trending", "trending"), ("rising", "rising"),
+                                 ("evergreen", "evergreen"), ("strong_evergreen", "strong_evergreen"))},
+            "promoted": {f: sum(1 for r in pr_rows if r[4] == f) for f in "LS"},
+            "movers": {f: sum(1 for r in mv_rows if r[4] == f) for f in "LS"},
+        },
+        "counts_c": per_channel,        # list -> format -> {channel row: videos}
         "links": link_out["counts"],
+        "niches": niches,
+        "links_n": link_masks(link_out["channels"], [dict(zip(ch_cols, r)) for r in ch_rows], niches)
+        if niches else {},
         # Run history for the Channels page: the last 14 runs, and tag counts per day.
         "runs": [[epoch(r[0]), epoch(r[1]), r[2], r[3], r[4]] for r in conn.execute(
             """SELECT started_at, finished_at, quota_used, quota_stopped, notes FROM runs
@@ -334,11 +463,31 @@ def build(conn: sqlite3.Connection, settings: dict, out: Path) -> dict:
             "rising": settings["rising"]["ratio_min"],
             "evergreen": settings["evergreen"]["ratio_min"],
             "trending_max_age_days": settings["trending"]["max_age_days"],
+            "trending_min_views": settings["trending"]["min_views"],
+            "trending_skip_zero_gain": bool(settings["trending"].get("skip_zero_gain")),
             "rising_max_age_days": settings["rising"]["age_days"][1],
+            "rising_recent_share": settings["rising"]["min_recent_share"],
+            "rising_min_gain": settings["rising"]["min_gain_7d"],
+            "evergreen_min_age_days": settings["evergreen"]["min_age_days"],
+            "evergreen_min_gain": settings["evergreen"]["min_gain_7d"],
+            "outlier_sample": settings["outlier"]["sample"],
+            "outlier_min_prev": settings["outlier"]["min_prev"],
+            "shape_max_days": settings["outlier"]["shape_max_days"],
+            "daily_beat_min": settings["evergreen"]["daily_beat_min"],
+            "daily_window": settings["evergreen"]["daily_window"],
+            "strong_beat_min": settings["evergreen"]["strong_beat_min"],
+            "strong_window_days": settings["evergreen"]["strong_window_days"],
+            "movers_min_gain_per_day": mv["min_gain_per_day"],
+            "movers_old_days": mv["old_age_days"],
+            "movers_windows": list(WINDOWS),
         },
+        # Today's age shape (section 7.7): band -> typical views / normal, per format.
+        "shape": {f: [r2(x) for (x,) in conn.execute(
+            "SELECT used_ratio FROM shape WHERE computed_on=? AND format=? ORDER BY age_band",
+            (score_date, f))] for f in ("long", "short")},
     }
     sizes["meta.json"] = write(out, "meta.json", meta)
-    return {"sizes": sizes, "counts": {**counts, "promoted": len(pr_rows)},
+    return {"sizes": sizes, "counts": {**counts, "promoted": len(pr_rows), "movers": len(mv_rows)},
             "videos": len(rows_all), "score_date": score_date}
 
 
